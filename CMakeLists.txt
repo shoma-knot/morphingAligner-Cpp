@@ -140,3 +140,10 @@ if (MORPHALIGNER_BUILD_TESTS)
     target_link_libraries(speech_tools_test PRIVATE morphaligner_core)
     add_test(NAME speech_tools COMMAND speech_tools_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
+
+# 開発用のツール（tools/ 以下）。既定で作る（本体と同じ1回の cmake でビルドされる）。配布物には含めない。
+#   ot_lab … 包絡の OT の改良を Python で試すための入口と出口（tools/ot_lab/）。
+option(MORPHALIGNER_BUILD_TOOLS "開発用のツール（tools/ 以下）を作る" ON)
+if (MORPHALIGNER_BUILD_TOOLS)
+    add_subdirectory(tools/ot_lab)
+endif()

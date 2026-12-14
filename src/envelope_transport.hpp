@@ -49,13 +49,39 @@ struct TransportStats {
     int    skipped = 0;      // 周波数アンカーの逆転などで帯を決められず、平均のままにしたフレーム数
 };
 
+// 1フレームで運ぶ1つの帯（bin の単位の実数）。base 側 [a_ref, b_ref] と target 側 [a_tgt, b_tgt] が対応する。
+struct TransportBand {
+    double a_ref = 0.0, b_ref = 0.0, a_tgt = 0.0, b_tgt = 0.0;
+};
+
+// 1フレームの帯の決まり方。
+enum class FrameBandsState {
+    Silent,     // 無音に近い（最大のフレームより 40 dB 以上小さい）。運ばない
+    Skipped,    // 周波数アンカーの逆転などで帯を決められない。運ばない（TransportStats::skipped に数える）
+    NoBand,     // 帯を決めたが、どれも狭すぎて運ぶ帯が無い。運ばない
+    Bands,      // bands の帯を運ぶ
+};
+
+struct FrameBands {
+    FrameBandsState            state = FrameBandsState::Silent;
+    std::vector<TransportBand> bands;
+};
+
+// transport_envelopes が各フレームで運ぶ帯を決める（引数は transport_envelopes と同じ。gamma は使わない）。
+// mix は無音のフレームを見分けるためだけに読む。入力の形が合わない、時間アンカーの順序が逆、などで
+// 何も運べないときは空を返す。実験用のツール（tools/ot_lab）が、帯を書き出すために使う。
+std::vector<FrameBands> plan_transport_bands(const Eigen::MatrixXd& mix, const Eigen::MatrixXd& ref,
+                                             const Eigen::MatrixXd& tgt, const AnchorMatrices& am, double end_ref,
+                                             double end_tgt, double frame_s, const MorphRates& rate, int fs,
+                                             double lo_hz, double hi_hz);
+
 // 包絡を OT で混ぜる（MorphPostOptions の OT で補間の中身）。mix は tcmorph が混ぜた包絡で、これを
 // 書き換える。ref / tgt は同じ格子に揃えた base / target の包絡（sl = 0 / 1 で合成したもの）。
 // am はモーフィングに使ったアンカー、end_ref / end_tgt は base / target の最終フレーム時刻 [s]、
 // frame_s はフレーム周期 [s]（いずれも tcmorph がモーフ後の時間軸を作るのに使う値）。
 // 各フレームのパワーの和は mix のまま（聴き比べが音量に引きずられないように）。
 // lo_hz〜hi_hz は運ぶ範囲（hi_hz はナイキスト周波数で切り詰める）。範囲の外は形を変えない（フレームの
-// パワーを戻すための一律の倍率だけ）。
+// パワーを戻すための一律の倍率だけ）。帯は plan_transport_bands で決め、各帯を transport_band で運ぶ。
 TransportStats transport_envelopes(Eigen::MatrixXd& mix, const Eigen::MatrixXd& ref, const Eigen::MatrixXd& tgt,
                                    const AnchorMatrices& am, double end_ref, double end_tgt, double frame_s,
                                    const MorphRates& rate, int fs, double gamma, double lo_hz, double hi_hz);

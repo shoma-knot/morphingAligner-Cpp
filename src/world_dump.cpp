@@ -16,10 +16,19 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// float64 の npy（版 1.0）を書く。shape は C 連続での形。data は shape の要素数ぶん並んだ値。
+const char* envelope_name(EnvelopeMix e) {
+    switch (e) {
+        case EnvelopeMix::AverageRestore: return "average_restore";
+        case EnvelopeMix::Transport: return "transport";
+        default: return "average";
+    }
+}
+
+
+// float64 の npy（版 1.0）を書く（内部用。パスは fs::path）。shape は C 連続での形。data は shape の要素数ぶん並んだ値。
 // Eigen の MatrixXd(n_bins, n_frames) は列優先なので、そのまま (n_frames, n_bins) の C 連続になる。
 // tcmorph::io::SaveNpy と同じ形式だが、Windows で日本語のパスを開けるよう u8path を通し、失敗を返す。
-Status write_npy(const fs::path& path, const std::vector<std::size_t>& shape, const double* data) {
+Status write_npy_path(const fs::path& path, const std::vector<std::size_t>& shape, const double* data) {
     std::string dims;
     std::size_t n = 1;
     for (const std::size_t d : shape) {
@@ -46,15 +55,15 @@ Status write_npy(const fs::path& path, const std::vector<std::size_t>& shape, co
     return {};
 }
 
-const char* envelope_name(EnvelopeMix e) {
-    switch (e) {
-        case EnvelopeMix::AverageRestore: return "average_restore";
-        case EnvelopeMix::Transport: return "transport";
-        default: return "average";
+}    // namespace
+
+Status write_npy(const std::string& path, const std::vector<std::size_t>& shape, const double* data) {
+    try {
+        return write_npy_path(fs::u8path(path), shape, data);
+    } catch (const std::exception& e) {
+        return Status::failure(e.what());
     }
 }
-
-}    // namespace
 
 bool enabled() {
     static const bool on = [] {
@@ -84,9 +93,9 @@ Status write(const std::string& wav_path, const MorphOutput& o, double gain) {
             || c.ap().cols() != c.sp().cols())
             return Status::failure("f0 / sp / ap のフレーム数かビン数がそろっていません");
 
-        if (Status st = write_npy(file(".f0.npy"), { n_frames }, c.f0().data()); !st.ok()) return st;
-        if (Status st = write_npy(file(".sp.npy"), { n_frames, n_bins }, c.sp().data()); !st.ok()) return st;
-        if (Status st = write_npy(file(".ap.npy"), { n_frames, n_bins }, c.ap().data()); !st.ok()) return st;
+        if (Status st = write_npy_path(file(".f0.npy"), { n_frames }, c.f0().data()); !st.ok()) return st;
+        if (Status st = write_npy_path(file(".sp.npy"), { n_frames, n_bins }, c.sp().data()); !st.ok()) return st;
+        if (Status st = write_npy_path(file(".ap.npy"), { n_frames, n_bins }, c.ap().data()); !st.ok()) return st;
 
         const Eigen::VectorXd& tp = c.world.source_parameter.temporal_positions;
         nlohmann::json rates = nlohmann::json::object();

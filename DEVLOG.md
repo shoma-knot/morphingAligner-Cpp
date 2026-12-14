@@ -1,6 +1,6 @@
 # morphingAligner 開発ログ
 
-最終更新: 2026-11-25（現行版 v26.11.19）
+最終更新: 2026-12-14（現行版 v26.11.19）
 
 ## 最終目標
 
@@ -76,7 +76,8 @@
 - `src/batch_export.hpp` / `src/batch_export.cpp` — 率を等間隔に変えた WAV の連続書き出し（GUI 非依存）
 - `src/world_dump.hpp` / `src/world_dump.cpp` — 隠しモード（extra-dump）。合成に使った f0 / sp / ap を WAV の隣に npy で書く（GUI 非依存）
 - `src/ot_anchors.hpp` / `src/ot_anchors.cpp` — 1次元の最適輸送（分位点の対応）による周波数アンカーの生成（試作、GUI 非依存）
-- `src/envelope_transport.hpp` / `.cpp` — 揃えた base/target の包絡を1次元の最適輸送で補間する（包絡の混ぜ方「OT で補間」。試作、GUI 非依存）
+- `src/envelope_transport.hpp` / `.cpp` — 揃えた base/target の包絡を1次元の最適輸送で補間する（包絡の混ぜ方「OT で補間」。試作、GUI 非依存）。
+  各フレームで運ぶ帯を決める部分は `plan_transport_bands`（ot_lab が帯を書き出すのにも使う）
 - `src/session_io.hpp` / `src/session_io.cpp` — セッション JSON と文字列の相互変換（tcmorph のアンカー形式も読む。GUI 非依存）
 - `src/session.hpp` / `src/session.cpp` — セッションのファイル保存/読み込み（音声の解析を含む）と App への適用
 - `src/log.hpp` / `src/log.cpp` — スレッドセーフな動作ログ `applog`（新しい方から 5,000 行まで保持）
@@ -97,6 +98,9 @@
 - `src/app_icon.*` / `src/app_icon_data.inc` / `src/app_icon.rc.in` — ウィンドウアイコン（埋め込み RGBA）と
   Windows 用リソース（.ico を実行ファイルに埋め込む）
 - `tcmorph/` — モーフィングエンジン（ドキュメントは `tcmorph/README.md`, `tcmorph/docs/`）
+- `tools/ot_lab/` — 包絡の OT の改良を Python で試す環境（開発用、配布物に含めない）。`ot_lab.cpp`（コマンド `bin/ot_lab`。
+  入力の書き出しと合成）、`otlab/`（Python。現行の OT の再現・指標・案の一覧）、`check_repro.py`・`run.py`・`plot_frame.py`、
+  `README.md`（使い方）
 - `tools/gen_icon.py` — アイコン（`icon/*.png`, `icon/morphingaligner.ico`, `src/app_icon_data.inc`）の生成
 - `tools/install-desktop-entry.sh` / `uninstall-desktop-entry.sh` — Linux のデスクトップエントリ登録/解除
 - `python/environment.yml` — 音声解析の Python 環境の定義（conda-forge のみ、版を固定）
@@ -1369,6 +1373,30 @@ MATLAB 版の流れ（`docs/morphingSoundGenerator_worldParameter.md` と worldG
   同じ波形になる、連続書き出しの記録に名前が残る、隠しモードでなければ npy を書かない。
 - 注意: 上書きの確認（`count_existing_batch_files`）は npy と記録の JSON を数えない。
 
+### 包絡の OT の改良を Python で試す環境 ot_lab（2026-12-14、ブランチ `experiment/ot-lab`、`tools/ot_lab/`）
+OT の改良案を、GUI を触らずに試すための環境を作った（ユーザーの指示。案は Python で書く）。使い方は `tools/ot_lab/README.md`。
+- tcmorph の解析と揃え方はどの案でも同じなので、OT にかける前の入力を一度だけ書き出し、混ぜ方だけを
+  Python で差し替えて比べる。C++ は書き出しと合成だけにし、改良案を試すたびにビルドしなくて済むようにした。
+- `bin/ot_lab` は開発用のコマンドで、次の2つを持つ（`MORPHALIGNER_BUILD_TOOLS`、既定 ON。配布物には含めない）。
+  - `dump`: セッションと率から、揃えた base / target の包絡（sl = 0 / 1）、平均、現行の OT の出力、f0 / ap、
+    フレームごとの帯を npy に書き、それぞれの WAV と `meta.json` も書く。
+  - `synth`: npy の包絡を、ダンプの f0 / ap と合わせて、アプリと同じ引数の WORLD の `Synthesis` で WAV にする。
+- 本体は次の2点を変えた（動作は変えていない）。
+  - `transport_envelopes` から、各フレームで運ぶ帯を決める部分を `plan_transport_bands` に分けた。帯を書き出すため。
+  - `world_dump` の npy の書き出し（`write_npy`）を公開した。
+- Python 側（`tools/ot_lab/otlab/`。`.env` の Python で動く）には、ダンプの読み込みと合成、現行の OT の Python 版
+  （`transport.py`）、指標（`metrics.py`）、案の一覧（`variants.py`）を置いた。スクリプトは照合（`check_repro.py`）、
+  比較（`run.py`）、1フレームの図（`plot_frame.py`）の3つ。
+- 検証の結果は次のとおり。
+  - リファクタリングの前後で、OT の WAV（2つのセッション × 2つの範囲 × 率 5 点の 20 本）がバイト単位で一致した。
+    単体テスト（計 230 項目）も通った。
+  - `ot_lab dump` の `ot.wav` は、同じセッションと率の `export --envelope-mix ot` の WAV とバイト単位で一致した。
+    `ot_lab synth` で npy から合成し直した WAV も、ダンプの WAV と一致した。
+  - Python 版の OT は、4つのダンプ（harigane / hai × 5〜12 kHz / 300〜5500 Hz、率 0.5）で C++ の出力との差が
+    最大 3e-14 dB だった。
+  - 指標の値は、2026-09-27 の検証とおおむね合う（harigane の 5〜12 kHz で、フレーム間の差が平均 2.90 dB、基準
+    3.83 dB。DEVLOG の値は 2.94 dB と 3.83 dB）。凹凸の指標は「凹凸 A」と定義が違うので比べていない。
+
 ## MATLAB版との差分
 
 ※ **旧・自前実装についての比較**。現在は tcmorph（MATLAB 版の移植、丸め誤差レベルで一致を
@@ -1498,6 +1526,7 @@ install-win.bat          # Windows（-Yes で非対話）
 - フォルマント/セグメンテーション結果のセッション保存（再計算を省く）。
 - `export` / `auto-anchors` の拡張: 1本だけの書き出し（任意の率）、複数のペアの一括処理、最大フォルマントを base / target で
   別々に指定する（今は GUI と同じく共通）、MFA を使う結合テスト（CI に使える音声を用意する必要がある）。
+- 包絡の OT の改良（`tools/ot_lab/` で試す）。有望な案は `morphaligner_core` に移し、Python の出力を正解として単体テストで照合する。
 - CI に ThreadSanitizer を足す（GUI のジョブ（`JobQueue`・非同期のモーフィング・音声解析のジョブ）を GUI から
   切り離してテストできるようになってから。今は `core_test` で通るスレッドの処理が `auto-anchors` と `export` の2か所だけ）。
 - 済: 時間アンカーの個別削除（右クリック）、対応線、周波数アンカー、モーフィング本体（tcmorph）、

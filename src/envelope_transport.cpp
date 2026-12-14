@@ -217,13 +217,12 @@ std::vector<double> morph_axis_freq_anchors(const std::vector<double>& ref_hz, c
     return knots;
 }
 
-TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const MatrixXd& tgt, const AnchorMatrices& am,
-                                   double end_ref, double end_tgt, double frame_s, const MorphRates& rate, int fs,
-                                   double gamma, double range_lo_hz, double range_hi_hz) {
-    TransportStats st;
-    const Index    n = mix.rows(), nf = mix.cols();
+std::vector<FrameBands> plan_transport_bands(const MatrixXd& mix, const MatrixXd& ref, const MatrixXd& tgt,
+                                             const AnchorMatrices& am, double end_ref, double end_tgt, double frame_s,
+                                             const MorphRates& rate, int fs, double range_lo_hz, double range_hi_hz) {
+    const Index n = mix.rows(), nf = mix.cols();
     if (ref.rows() != n || tgt.rows() != n || ref.cols() != nf || tgt.cols() != nf || n < 4 || !(frame_s > 0.0))
-        return st;
+        return {};
     const Index na = am.t_ref.size();
 
     // モーフ後の時間軸での列の時刻（tcmorph と同じ: 区間の長さを tx の率で幾何補間して積み上げる）。
@@ -233,7 +232,7 @@ TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const Mat
     for (Index k = 0; k <= na; ++k) {
         const double tr = k < na ? am.t_ref[k] : end_ref;
         const double tt = k < na ? am.t_tgt[k] : end_tgt;
-        if (!(tr > prev_r && tt > prev_t)) return st;
+        if (!(tr > prev_r && tt > prev_t)) return {};
         ta[static_cast<std::size_t>(k) + 1] = ta[static_cast<std::size_t>(k)] + geo_mix(tr - prev_r, tt - prev_t, rate.tx);
         prev_r                               = tr;
         prev_t                               = tt;
@@ -254,12 +253,13 @@ TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const Mat
     const double lo_hz      = std::max(range_lo_hz, hz_per_bin);
     const double hi_hz      = std::min(range_hi_hz, static_cast<double>(n - 1) * hz_per_bin);
     const double top        = mix.colwise().sum().maxCoeff();
-    if (!(top > 0.0) || !(hi_hz > lo_hz)) return st;
+    if (!(top > 0.0) || !(hi_hz > lo_hz)) return {};
 
-    double band_sum = 0.0;
+    std::vector<FrameBands> plan(static_cast<std::size_t>(nf));
     for (Index j = 0; j < nf; ++j) {
+        FrameBands&  fb     = plan[static_cast<std::size_t>(j)];
         const double before = mix.col(j).sum();
-        if (!(before > 0.0) || 10.0 * std::log10(before / top) < -kSilenceDb) continue;
+        if (!(before > 0.0) || 10.0 * std::log10(before / top) < -kSilenceDb) continue;    // Silent のまま
 
         // このフレームが入る列の区間と、その中での位置。tcmorph はこの間の周波数ワープを、base 側・
         // target 側それぞれ両端の列の写像の線形補間にする。
@@ -270,7 +270,7 @@ TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const Mat
         const Column& c0   = cols[ii];
         const Column& c1   = cols[ii + 1];
         if (!c0.valid || !c1.valid) {
-            ++st.skipped;
+            fb.state = FrameBandsState::Skipped;
             continue;
         }
         const auto cur_ref = [&](double f) { return (1.0 - frac) * c0.map_ref(f) + frac * c1.map_ref(f); };
@@ -309,7 +309,7 @@ TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const Mat
         bool monotone = true;
         for (std::size_t k = 1; k < pr_in.size(); ++k) monotone &= pr_in[k] > pr_in[k - 1] && pt_in[k] > pt_in[k - 1];
         if (!monotone) {
-            ++st.skipped;
+            fb.state = FrameBandsState::Skipped;
             continue;
         }
         std::vector<double> er { lo_hz }, et { lo_hz };
@@ -320,20 +320,39 @@ TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const Mat
         er.push_back(hi_hz);
         et.push_back(hi_hz);
 
-        int nb = 0;
         for (std::size_t k = 0; k + 1 < er.size(); ++k) {
             const double w_ref = er[k + 1] - er[k], w_tgt = et[k + 1] - et[k];
             if (w_ref < kMinBandHz || w_tgt < kMinBandHz || (1.0 - rate.sl) * w_ref + rate.sl * w_tgt < kMinBandHz)
                 continue;
-            transport_band(ref.col(j).data(), tgt.col(j).data(), mix.col(j).data(), static_cast<int>(n),
-                           er[k] / hz_per_bin, er[k + 1] / hz_per_bin, et[k] / hz_per_bin, et[k + 1] / hz_per_bin, rate.sl,
-                           gamma);
-            ++nb;
+            fb.bands.push_back({ er[k] / hz_per_bin, er[k + 1] / hz_per_bin, et[k] / hz_per_bin, et[k + 1] / hz_per_bin });
         }
-        if (nb == 0) continue;
-        mix.col(j) *= before / mix.col(j).sum();    // フレームのパワーの和は平均のまま
+        fb.state = fb.bands.empty() ? FrameBandsState::NoBand : FrameBandsState::Bands;
+    }
+    return plan;
+}
+
+TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const MatrixXd& tgt, const AnchorMatrices& am,
+                                   double end_ref, double end_tgt, double frame_s, const MorphRates& rate, int fs,
+                                   double gamma, double range_lo_hz, double range_hi_hz) {
+    TransportStats                st;
+    const std::vector<FrameBands> plan =
+      plan_transport_bands(mix, ref, tgt, am, end_ref, end_tgt, frame_s, rate, fs, range_lo_hz, range_hi_hz);
+    const Index n = mix.rows();
+
+    double band_sum = 0.0;
+    for (std::size_t j = 0; j < plan.size(); ++j) {
+        const FrameBands& fb = plan[j];
+        if (fb.state == FrameBandsState::Skipped) ++st.skipped;
+        if (fb.state != FrameBandsState::Bands) continue;
+
+        const Index  col    = static_cast<Index>(j);
+        const double before = mix.col(col).sum();
+        for (const TransportBand& b : fb.bands)
+            transport_band(ref.col(col).data(), tgt.col(col).data(), mix.col(col).data(), static_cast<int>(n), b.a_ref,
+                           b.b_ref, b.a_tgt, b.b_tgt, rate.sl, gamma);
+        mix.col(col) *= before / mix.col(col).sum();    // フレームのパワーの和は平均のまま
         ++st.frames;
-        band_sum += nb;
+        band_sum += static_cast<double>(fb.bands.size());
     }
     st.bands = st.frames > 0 ? band_sum / st.frames : 0.0;
     return st;
