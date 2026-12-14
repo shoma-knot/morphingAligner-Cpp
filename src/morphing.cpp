@@ -207,6 +207,8 @@ MorphOutput morphing_channels(const MorphChannel& B, const MorphChannel& T,
                               const std::vector<Anchor>& anchors, const MorphRates& rates,
                               const MorphPostOptions& post) {
     MorphOutput R;
+    R.rates = rates;
+    R.post  = post;
     try {
         if (B.empty() || T.empty()) {
             R.error = "モーフィング失敗: base/target の解析データがありません";

@@ -15,6 +15,7 @@
 #include "log.hpp"
 #include "morphing.hpp"
 #include "session.hpp"
+#include "world_dump.hpp"
 
 namespace {
 
@@ -127,18 +128,32 @@ void launch_load_session_job(App& app) {
 }
 
 void launch_save_wav_job(App& app) {
-    // 波形をコピーしてワーカーへ（ダイアログ→書き出しまでワーカーで完結。GL なし）。
-    auto      wave = std::make_shared<const std::vector<double>>(app.morph.out.wave);
-    const int fs   = app.morph.out.fs;
-    app.jobs.ui.try_launch([wave, fs]() -> JobApply {
+    // 結果をコピーしてワーカーへ（ダイアログ→書き出しまでワーカーで完結。GL なし）。隠しモードでは
+    // f0 / sp / ap も書くので結果ごと渡し、そうでなければ波形だけを渡す（包絡は大きいので写さない）。
+    std::shared_ptr<const MorphOutput> out;
+    if (world_dump::enabled()) {
+        out = std::make_shared<const MorphOutput>(app.morph.out);
+    } else {
+        auto o  = std::make_shared<MorphOutput>();
+        o->wave = app.morph.out.wave;
+        o->fs   = app.morph.out.fs;
+        out     = std::move(o);
+    }
+    app.jobs.ui.try_launch([out]() -> JobApply {
         static const char* kWavFilter[] = { "*.wav" };
         const char* p = tinyfd_saveFileDialog("モーフィング結果を保存", "morph.wav", 1, kWavFilter, "WAV");
         if (!p) return {};    // キャンセル
-        const Status st = write_wav(p, *wave, fs);
-        if (st.ok())
-            applog::add(std::string { "WAV 保存: " } + p);
-        else
+        const Status st = write_wav(p, out->wave, out->fs);
+        if (!st.ok()) {
             applog::add("WAV 保存失敗: " + st.error);
+            return {};
+        }
+        applog::add(std::string { "WAV 保存: " } + p);
+        if (world_dump::enabled()) {
+            const Status ws = world_dump::write(p, *out);
+            applog::add(ws.ok() ? "合成パラメータ（f0 / sp / ap）を保存: " + world_dump::stem_of(p) + ".*.npy"
+                                : "合成パラメータの保存失敗: " + ws.error);
+        }
         return {};
     });
 }

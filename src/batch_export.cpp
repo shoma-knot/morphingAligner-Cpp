@@ -15,6 +15,7 @@
 
 #include "morphing.hpp"
 #include "session_io.hpp"
+#include "world_dump.hpp"
 
 namespace {
 
@@ -185,6 +186,13 @@ BatchExportResult run_batch_export(const BatchExportRequest& req, BatchExportPro
 
         nlohmann::json file = { { "file", name }, { "rate", rate }, { "rates", rates_json(rates) } };
         if (s.normalize_peak > 0.0) file["gain"] = gain;    // 正規化で掛けた倍率
+        if (s.dump_world) {
+            if (const Status st = world_dump::write(out_path(s.dir, name), o, gain); !st.ok()) {
+                R.error = "合成パラメータを書けません: " + st.error;
+                return R;
+            }
+            file["world"] = world_dump::stem_of(name);    // <この名前>.f0.npy などを書いた
+        }
         files.push_back(std::move(file));
         ++R.written;
         progress.done.store(R.written);

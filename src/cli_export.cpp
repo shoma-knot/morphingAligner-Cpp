@@ -16,6 +16,7 @@
 #include "batch_export.hpp"
 #include "cli_commands.hpp"
 #include "cli_common.hpp"
+#include "world_dump.hpp"
 
 using namespace cli;
 
@@ -50,6 +51,8 @@ int run_export_command(const LaunchOptions& opts, std::FILE* out, std::FILE* log
                                         : e.prefix;    // 既定は GUI の連続書き出しと同じ
     s.write_manifest = e.manifest;
     s.normalize_peak = e.normalize_peak;
+    s.dump_world     = world_dump::enabled();    // 隠しモード（環境変数）
+    if (s.dump_world) say(log, world_dump::kNotice);
     for (int i = 0; i < kMorphAxisCount; ++i) {
         s.sweep[i]                  = e.sweep[i];
         s.fixed.*kMorphAxes[i].rate = e.fixed[i];

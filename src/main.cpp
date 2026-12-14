@@ -20,6 +20,7 @@
 #include "resource_path.hpp"
 #include "speech_tools.hpp"
 #include "ui.hpp"
+#include "world_dump.hpp"
 
 namespace {
 
@@ -132,6 +133,8 @@ int main(int argc, char** argv) {
     };
     constexpr GlRequest kGlRequests[] = { { 3, 3, true, "#version 330" }, { 3, 0, false, "#version 130" } };
 
+    // extra-dump モード（隠しモード）が有効なら、タイトルバーに印を付けて分かるようにする。
+    const std::string window_title = std::string { kWindowTitle } + (world_dump::enabled() ? world_dump::kTitleMark : "");
     GLFWwindow* window       = nullptr;
     const char* glsl_version = nullptr;
     for (const GlRequest& req : kGlRequests) {
@@ -147,7 +150,7 @@ int main(int argc, char** argv) {
         glfwWindowHintString(GLFW_X11_INSTANCE_NAME, kWindowClass);
         glfwWindowHintString(GLFW_WAYLAND_APP_ID, kWindowClass);
 
-        window = glfwCreateWindow(1280, 720, kWindowTitle, nullptr, nullptr);
+        window = glfwCreateWindow(1280, 720, window_title.c_str(), nullptr, nullptr);
         if (window) {
             glsl_version = req.glsl;
             break;
@@ -190,6 +193,7 @@ int main(int argc, char** argv) {
         App app;
         app.view.mono_font = mono_font;
         applog::add("起動しました");
+        if (world_dump::enabled()) applog::add(world_dump::kNotice);
         apply_launch_options(app, launch);    // コマンドライン引数で指定された音声・セッションを読み込む
 
         while (!glfwWindowShouldClose(window)) {

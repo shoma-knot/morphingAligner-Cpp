@@ -35,9 +35,12 @@
 #include "ot_anchors.hpp"
 #include "session_io.hpp"
 #include "envelope_transport.hpp"
+#include "world_dump.hpp"
+#include "world/synthesis.h"
 
 #include <nlohmann/json.hpp>
 #include <tcmorph/word_tv2w_morphing.hpp>
+#include <tcmorph/world_io.hpp>
 
 namespace {
 
@@ -1509,6 +1512,81 @@ void test_batch_export() {
     canceled.cancel.store(true);
     const BatchExportResult c = run_batch_export(req, canceled);
     expect(c.ok() && c.canceled && c.written == 0, "batch: 中止されたら書き出さずに戻る");
+
+    // 隠しモード: 合成に使った f0 / sp / ap を npy で書き、読み戻した値が合成の入力と一致する。
+    {
+        BatchExportRequest dreq           = req;
+        dreq.settings.prefix              = "dump";
+        dreq.settings.count               = 2;
+        dreq.settings.normalize_peak      = 0.5;
+        dreq.settings.dump_world          = true;
+        BatchExportProgress     dp;
+        const BatchExportResult dout = run_batch_export(dreq, dp);
+        const std::string       name = batch_wav_name(dreq.settings, 1.0);
+        const std::string       stem = world_dump::stem_of(name);
+        expect(dout.ok() && stem == "dump_r100", "world_dump: 連続書き出しで書ける" + (dout.ok() ? "" : "（" + dout.error + "）"));
+
+        // 同じ条件でモーフィングし直した結果と比べる（合成は乱数の種を毎回戻すので、同じ入力なら同じ波形）。
+        const MorphOutput o = morphing_channels(*req.base, *req.target, req.anchors,
+                                                batch_point_rates(dreq.settings, 1.0), dreq.post);
+        bool ok = dout.ok() && o.ok();
+        try {
+            if (ok) {
+                const auto            p   = [&](const char* sfx) { return (dir / (stem + sfx)).u8string(); };
+                const Eigen::VectorXd f0  = tcmorph::io::npy::LoadVector(p(".f0.npy"), o.morphed.f0().size());
+                const Eigen::MatrixXd sp  = tcmorph::io::npy::LoadSpectrogram(p(".sp.npy"), o.morphed.sp().rows(),
+                                                                         o.morphed.sp().cols());
+                const Eigen::MatrixXd ap  = tcmorph::io::npy::LoadSpectrogram(p(".ap.npy"), o.morphed.ap().rows(),
+                                                                         o.morphed.ap().cols());
+                ok = f0 == o.morphed.f0() && sp == o.morphed.sp() && ap == o.morphed.ap();
+                expect(ok, "world_dump: 読み戻した f0 / sp / ap が合成の入力とビット単位で一致する");
+
+                std::ifstream      is(std::filesystem::u8path(p(".world.json")), std::ios::binary);
+                std::ostringstream ss;
+                ss << is.rdbuf();
+                const nlohmann::json j = nlohmann::json::parse(ss.str());
+                const int            M = static_cast<int>(f0.size());
+                const int            y_length = j.at("y_length").get<int>();
+                expect(j.at("wav") == name && j.at("fs") == o.fs && j.at("fft_size") == o.morphed.fft_size
+                         && y_length == static_cast<int>(o.wave.size()) && j.at("n_frames") == M
+                         && j.at("temporal_positions").size() == static_cast<std::size_t>(M)
+                         && near(j.at("rates").at("tx").get<double>(), 1.0) && j.at("gain").get<double>() > 0.0
+                         && j.at("envelope_mix") == "average",
+                       "world_dump: 記録の JSON に合成し直すのに要る値と率・倍率が入る");
+
+                // 読み戻した値と記録だけで合成し直すと、同じ波形になる。
+                std::vector<const double*> spp(M), app(M);
+                for (int i = 0; i < M; ++i) {
+                    spp[i] = sp.col(i).data();
+                    app[i] = ap.col(i).data();
+                }
+                std::vector<double> y(static_cast<std::size_t>(y_length), 0.0);
+                Synthesis(f0.data(), M, spp.data(), app.data(), j.at("fft_size").get<int>(),
+                          j.at("frame_period_ms").get<double>(), j.at("fs").get<int>(), y_length, y.data());
+                expect(y == o.wave, "world_dump: 書き出した値で合成し直すと同じ波形になる");
+            }
+        } catch (const std::exception& e) {
+            expect(false, std::string { "world_dump: 書き出したファイルを読める（" } + e.what() + "）");
+        }
+
+        // 連続書き出しの記録に、パラメータを書いたことが残る。
+        std::ifstream      is(std::filesystem::u8path(dout.manifest), std::ios::binary);
+        std::ostringstream ss;
+        ss << is.rdbuf();
+        bool listed = false;
+        try {
+            const nlohmann::json files = nlohmann::json::parse(ss.str()).at("batch").at("files");
+            listed = files.size() == 2 && files.back().at("world") == stem;
+        } catch (const std::exception&) {
+        }
+        expect(listed, "world_dump: 連続書き出しの記録に world の名前が残る");
+
+        // 隠しモードでなければ npy を書かない（上の通常の書き出しのフォルダに npy が無い）。
+        bool none = true;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+            if (e.path().extension() == ".npy" && e.path().filename().u8string().rfind("dump_", 0) != 0) none = false;
+        expect(none, "world_dump: 隠しモードでなければ npy を書かない");
+    }
 
     std::filesystem::remove_all(dir, ec);
 }

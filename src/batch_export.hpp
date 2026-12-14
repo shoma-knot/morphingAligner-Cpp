@@ -33,6 +33,9 @@ struct BatchExportSettings {
     // 1本ごとにそろえるので、モーフィングで生じた音量の差は残らない。
     double      normalize_peak = 0.0;
     static constexpr double kNormalizePeakMax = 1.0;
+    // 再合成に使った f0 / sp / ap も WAV の隣に npy で書くか（隠しモード。world_dump.hpp）。ダイアログには
+    // 出さず、呼び出し側が world_dump::enabled() の値を入れる。
+    bool        dump_world = false;
 
     // 本数の上限は、ファイル名に使う百分率（3桁）が隣どうしでぶつからない範囲。101 本なら
     // 刻みがちょうど 1% で、これを超えると 1% を割って同じ名前のファイルが2本できてしまう。

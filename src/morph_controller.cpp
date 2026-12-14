@@ -15,6 +15,7 @@
 #include "batch_export.hpp"
 #include "log.hpp"
 #include "morphing.hpp"
+#include "world_dump.hpp"
 
 // 解析は読み込み時に済んでいる（Track::channel）ので、ここでは取り込んでテクスチャを作るだけ。
 void ensure_morph_channels(App& app) {
@@ -162,6 +163,7 @@ void start_batch_export(App& app) {
     req.target_path = app.target.path;
     req.transcript  = app.speech.transcript;
     req.settings    = m.batch;
+    req.settings.dump_world = world_dump::enabled();    // 隠しモード（環境変数）
     req.post        = m.post;
 
     auto       progress = std::make_shared<BatchExportProgress>();

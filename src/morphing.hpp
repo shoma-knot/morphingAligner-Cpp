@@ -79,6 +79,10 @@ struct MorphOutput {
     int                 fs = 0;
     std::string         error;
 
+    // この結果を作ったときの率と仕上げの設定（隠しモードで書き出す記録に使う）。
+    MorphRates       rates;
+    MorphPostOptions post;
+
     // 計算は続行したが注意が要る点（エンジンの警告＋読み飛ばしたアンカー）。
     std::vector<std::string> warnings;
 

@@ -1,6 +1,6 @@
 # morphingAligner 開発ログ
 
-最終更新: 2026-11-19（現行版 v26.11.19）
+最終更新: 2026-11-25（現行版 v26.11.19）
 
 ## 最終目標
 
@@ -74,6 +74,7 @@
 - `src/morphing.hpp` / `src/morphing.cpp` — tcmorph によるモーフィング
   （`morphing_channels`）、アンカーの整形（`build_anchor_matrices`）、WAV 書き出し
 - `src/batch_export.hpp` / `src/batch_export.cpp` — 率を等間隔に変えた WAV の連続書き出し（GUI 非依存）
+- `src/world_dump.hpp` / `src/world_dump.cpp` — 隠しモード（extra-dump）。合成に使った f0 / sp / ap を WAV の隣に npy で書く（GUI 非依存）
 - `src/ot_anchors.hpp` / `src/ot_anchors.cpp` — 1次元の最適輸送（分位点の対応）による周波数アンカーの生成（試作、GUI 非依存）
 - `src/envelope_transport.hpp` / `.cpp` — 揃えた base/target の包絡を1次元の最適輸送で補間する（包絡の混ぜ方「OT で補間」。試作、GUI 非依存）
 - `src/session_io.hpp` / `src/session_io.cpp` — セッション JSON と文字列の相互変換（tcmorph のアンカー形式も読む。GUI 非依存）
@@ -1348,6 +1349,25 @@ MATLAB 版の流れ（`docs/morphingSoundGenerator_worldParameter.md` と worldG
   MATLAB 版と同じにした変更を入れた版を `v26.11.19` としてリリース。新しい日付の版なので接尾辞は空のまま。
 - 解析の既定が変わるので、同じ音声とアンカーでも、前の版とは出音が変わる。前の解析に戻すには
   `legacy_analysis_options()` を使う（コードから。GUI とコマンドラインにはまだ切り替えが無い）。
+
+### 隠しモード（extra-dump モード）: 再合成に使った f0 / sp / ap を WAV と一緒に書き出す（2026-11-25、`world_dump.cpp`）
+- 環境変数 `MORPHALIGNER_DUMP_WORLD` が空でも `0` でもなければ有効になる（ユーザーの指示）。設定の画面にも README にも
+  出さない。GUI の「WAV 保存」、GUI の連続書き出し、`export` のすべてに効く。
+- 有効なときは、タイトルバーの末尾に ` [extra-dump]` を付け、GUI の起動時と `export` の始めにログで知らせる
+  （ユーザーの指示）。
+- WAV（例: `morph_r050.wav`）と同じ場所に、`morph_r050.f0.npy`（フレーム数）、`.sp.npy` と `.ap.npy`
+  （フレーム数 × ビン数）を書く。npy は float64 の C 連続で、向きは pyworld や tcmorph の `mat2json.py` と同じ。
+  sp は線形パワー。モーフィング前の base / target の値は書かない（ユーザーの指示）。
+- `morph_r050.world.json` には、合成し直すのに要る値（fs・fft_size・フレーム周期・波形のサンプル数・フレーム時刻）と、
+  率・包絡の混ぜ方・波形に掛けた倍率（`--normalize`）を残す。倍率は波形にだけ掛かり、パラメータには掛かっていない。
+- 書き出すのは `MorphOutput::morphed` の中身で、`Synthesis` に渡した値そのもの（OT で補間したときは補間した後の包絡）。
+  記録のために `MorphOutput` に率と仕上げの設定（`rates` / `post`）を持たせた。
+- npy の書き出しは tcmorph の `SaveNpy` を使わずに自前で書いた。Windows で日本語のパスを開けるよう `u8path` を通し、
+  失敗を返すため。
+- 連続書き出しの記録の JSON にはファイルごとに `"world": "<名前>"` を足す。
+- 単体テスト（計 230 項目）: 読み戻した f0 / sp / ap が合成の入力とビット単位で一致する、記録の値だけで合成し直すと
+  同じ波形になる、連続書き出しの記録に名前が残る、隠しモードでなければ npy を書かない。
+- 注意: 上書きの確認（`count_existing_batch_files`）は npy と記録の JSON を数えない。
 
 ## MATLAB版との差分
 
