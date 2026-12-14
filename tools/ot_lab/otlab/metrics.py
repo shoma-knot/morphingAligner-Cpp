@@ -12,6 +12,20 @@
 - frame_diff_db: 隣り合うフレームの dB 包絡の差の RMS の平均 [dB]。frame_diff_ref_db がその補間した値
   （時間方向のなめらかさの基準。平均は小さめ、強すぎる運び方は大きめに出る）。
 - change_db: 平均（avg）からの dB の差の RMS [dB]。その方法がどれだけ形を変えたかの目安。
+
+言語情報が崩れていないかを見る指標（2026-12-14 に追加。範囲の指定によらず、下の決まった帯域で測る）:
+- between / out_of_lens（中間性）: メル周波数の対数包絡を 24 次で平滑化したもの（メルケプストラム。c0 は除く）の
+  距離 d [dB]（平滑化した dB の差の RMS）で、モーフ m が base（b）と target（t）の「間」にあるかを見る。
+  between は (d(m,b) + d(m,t)) / d(b,t) の平均（1 が最小。大きいほど、どちらにも無い形に外れている）。
+  out_of_lens は max(d(m,b), d(m,t)) > d(b,t) のフレームの割合（両端どうしより片方から遠い＝外れたフレーム）。
+  注意: dB での平均（avg）は、この空間でちょうど両端を結ぶ線分の上にあるので、between は定義から 1 になる。
+  変位補間は線分の上を通らないので 1 より大きくなるのが当たり前で、平均との順位づけには使えない。外れの
+  見張り（しきい値）として使う。
+- f1_err_bark / f2_err_bark（フォルマントの軌跡）: 包絡から LPC で求めた F1 / F2 の、base と target の値を率で
+  幾何補間した値（tcmorph の周波数軸の補間と同じ形）からのずれの中央値 [Bark]。base と target の両方で有声の
+  フレームだけで測る（ダンプの vuv）。母音の音色が中間にあるかを見る。
+- f2_jump_ratio: 隣り合う有声フレームの F2 の変化 [Bark] の平均の、補間した値の軌跡のそれに対する比。
+  1 より大きいほど、F2 がフレームごとに飛んでいる（ちらつき）。
 """
 
 from __future__ import annotations
@@ -19,6 +33,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from scipy.fft import dct
+from scipy.linalg import solve_toeplitz
 
 from .dump import SILENT, Dump
 
@@ -72,6 +88,110 @@ def _frame_diff(sp_db: np.ndarray, frames: np.ndarray) -> float:
     return float(np.sqrt((d ** 2).mean(axis=1)).mean())
 
 
+# ── 中間性（メルケプストラム距離） ──
+MCEP_LO_HZ, MCEP_HI_HZ = 50.0, 8000.0    # 言語情報の多くが入る帯域
+MCEP_POINTS, MCEP_ORDER = 128, 24
+MIN_BT_DB = 1.0    # base と target がこれより近いフレームは中間性を測らない（比が不安定になるため）
+
+
+def _mel(f):
+    return 1127.0 * np.log1p(np.asarray(f) / 700.0)
+
+
+def _imel(m):
+    return 700.0 * np.expm1(np.asarray(m) / 1127.0)
+
+
+def mel_cepstrum(d: Dump, sp: np.ndarray) -> np.ndarray:
+    """(n_frames, MCEP_ORDER) のメルケプストラム（dB の包絡をメル周波数の等間隔に引き直し、DCT-II（正規直交）の
+    係数 1〜24。c0（全体の大きさ）は除く）。係数の差の2乗和の平方根を点の数の平方根で割ると、平滑化した dB の
+    差の RMS になる。"""
+    hi = min(MCEP_HI_HZ, d.freqs()[-1])
+    grid = _imel(np.linspace(_mel(MCEP_LO_HZ), _mel(hi), MCEP_POINTS))
+    y = _db(sp)
+    f = d.freqs()
+    lifted = np.stack([np.interp(grid, f, row) for row in y])
+    return dct(lifted, type=2, norm="ortho", axis=1)[:, 1:MCEP_ORDER + 1]
+
+
+def mel_dist(c1: np.ndarray, c2: np.ndarray) -> np.ndarray:
+    """フレームごとのメルケプストラム距離 [dB]（平滑化した dB の差の RMS）。"""
+    return np.sqrt(((c1 - c2) ** 2).sum(axis=1) / MCEP_POINTS)
+
+
+def betweenness(d: Dump, sp: np.ndarray, frames: np.ndarray) -> dict[str, float]:
+    cm, cb, ct = (mel_cepstrum(d, x[frames]) for x in (sp, d.ref, d.tgt))
+    mb, mt, bt = mel_dist(cm, cb), mel_dist(cm, ct), mel_dist(cb, ct)
+    ok = bt > MIN_BT_DB
+    if not ok.any():
+        return {}
+    return {"between": float(((mb + mt)[ok] / bt[ok]).mean()),
+            "out_of_lens": float((np.maximum(mb, mt)[ok] > bt[ok]).mean())}
+
+
+# ── フォルマントの軌跡（包絡からの LPC） ──
+LPC_FMAX_HZ = 5500.0     # この周波数までの包絡で LPC を求める（Praat の既定の「最大フォルマント」と同じ）
+LPC_ORDER = 10           # 5 個のフォルマントぶん（Praat と同じく 2 × 個数）
+LPC_POINTS = 512
+PREEMPH_HZ = 50.0        # Praat と同じく 50 Hz から +6 dB/oct のプリエンファシス
+MAX_BW_HZ = 1200.0       # これより帯域幅の広い根はフォルマントとみなさない（500 Hz だと平滑な包絡の F1 を取りこぼし、
+                         # 番号がずれた。Praat の Burg 法の値との一致で決めた。DEVLOG 2026-12-14）
+
+
+def bark(f):
+    """Traunmüller の Bark。"""
+    f = np.asarray(f, dtype=float)
+    return 26.81 * f / (1960.0 + f) - 0.53
+
+
+def formants(d: Dump, sp: np.ndarray, n: int = 3) -> np.ndarray:
+    """(n_frames, n) の F1〜Fn [Hz]（見つからなければ NaN）。包絡のパワーを 0〜LPC_FMAX_HZ の等間隔に引き直し、
+    プリエンファシスを掛けて、逆フーリエ変換した自己相関から LPC を解き、根の角度をフォルマントにする。"""
+    f = d.freqs()
+    fu = np.linspace(0.0, LPC_FMAX_HZ, LPC_POINTS + 1)
+    w = np.pi * fu / LPC_FMAX_HZ
+    alpha = np.exp(-2.0 * np.pi * PREEMPH_HZ / (2.0 * LPC_FMAX_HZ))
+    pre = np.abs(1.0 - alpha * np.exp(-1j * w)) ** 2
+    out = np.full((len(sp), n), np.nan)
+    for j, row in enumerate(sp):
+        p = np.interp(fu, f, row) * pre
+        r = np.fft.irfft(p)[:LPC_ORDER + 1]
+        if not r[0] > 0:
+            continue
+        try:
+            a = solve_toeplitz(r[:LPC_ORDER], r[1:LPC_ORDER + 1])
+        except np.linalg.LinAlgError:
+            continue
+        z = np.roots(np.concatenate(([1.0], -a)))
+        z = z[z.imag > 0]
+        fr = np.angle(z) / np.pi * LPC_FMAX_HZ
+        bw = -np.log(np.abs(z)) / np.pi * 2.0 * LPC_FMAX_HZ
+        fr = np.sort(fr[(fr > 90.0) & (fr < LPC_FMAX_HZ - 50.0) & (bw < MAX_BW_HZ)])[:n]
+        out[j, :len(fr)] = fr
+    return out
+
+
+def formant_trajectory(d: Dump, sp: np.ndarray, frames: np.ndarray) -> dict[str, float]:
+    s = d.sl
+    fm, fb, ft = formants(d, sp[frames]), formants(d, d.ref[frames]), formants(d, d.tgt[frames])
+    want = np.exp((1 - s) * np.log(fb) + s * np.log(ft))
+    err = np.abs(bark(fm) - bark(want))
+    out: dict[str, float] = {}
+    for k, name in ((0, "f1_err_bark"), (1, "f2_err_bark")):
+        e = err[:, k]
+        e = e[np.isfinite(e)]
+        if len(e):
+            out[name] = float(np.median(e))
+    # F2 のフレーム間の変化（連続した有声フレームの組だけ）。
+    cont = np.diff(frames) == 1
+    jm = np.abs(np.diff(bark(fm[:, 1])))[cont]
+    jw = np.abs(np.diff(bark(want[:, 1])))[cont]
+    ok = np.isfinite(jm) & np.isfinite(jw)
+    if ok.any() and jw[ok].mean() > 0:
+        out["f2_jump_ratio"] = float(jm[ok].mean() / jw[ok].mean())
+    return out
+
+
 def evaluate(d: Dump, sp: np.ndarray, lo_hz: float | None = None, hi_hz: float | None = None) -> dict[str, float]:
     lo, hi = d.range_hz
     lo = lo if lo_hz is None else lo_hz
@@ -102,4 +222,9 @@ def evaluate(d: Dump, sp: np.ndarray, lo_hz: float | None = None, hi_hz: float |
 
     diff = _db(cut(sp)) - _db(cut(d.avg))
     out["change_db"] = float(np.sqrt((diff ** 2).mean()))
+
+    out.update(betweenness(d, sp, frames))
+    voiced = np.flatnonzero((d.state != SILENT) & d.voiced())
+    if len(voiced) >= 2:
+        out.update(formant_trajectory(d, sp, voiced))
     return out

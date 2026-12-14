@@ -15,21 +15,14 @@ import re
 import sys
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt    # noqa: E402
-import numpy as np    # noqa: E402
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from otlab import dump as dmp    # noqa: E402
 from otlab import variants    # noqa: E402
+from otlab.plotting import plt, setup_japanese_font    # noqa: E402
 
-# 日本語の凡例を出すため、同梱のフォントがあれば使う。
-_FONT = Path(__file__).resolve().parents[2] / "font" / "Gen Interface JP" / "GenInterfaceJP-Regular.ttf"
-if _FONT.exists():
-    matplotlib.font_manager.fontManager.addfont(str(_FONT))
-    plt.rcParams["font.family"] = matplotlib.font_manager.FontProperties(fname=str(_FONT)).get_name()
+setup_japanese_font()
 
 
 def db(x: np.ndarray) -> np.ndarray:
