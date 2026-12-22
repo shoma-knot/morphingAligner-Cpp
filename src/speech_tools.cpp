@@ -461,6 +461,13 @@ Result<Segmentation> run_alignment(const std::string& wav, const std::string& te
                   SegInterval { ji.at(0).get<double>(), ji.at(1).get<double>(), ji.at(2).get<std::string>() });
             out.tiers.push_back(std::move(tier));
         }
+        // notes / warnings は無くてもよい（古い speech_tools.py との互換のため）。
+        const auto read_strings = [&res](const char* key, std::vector<std::string>& dst) {
+            if (auto it = res.find(key); it != res.end() && it->is_array())
+                for (const json& s : *it) dst.push_back(s.get<std::string>());
+        };
+        read_strings("notes", out.notes);
+        read_strings("warnings", out.warnings);
     } catch (const std::exception& e) {
         return Result<Segmentation>::failure(std::string { "応答の形式が不正です: " } + e.what());
     }

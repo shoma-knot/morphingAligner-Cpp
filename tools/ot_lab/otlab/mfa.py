@@ -52,14 +52,15 @@ def score(wavs: dict[str, Path], transcript: str, keep: bool = False, verbose: b
             spk.mkdir(parents=True)
             shutil.copyfile(wav, spk / f"{name}.wav")
             (spk / f"{name}.lab").write_text(transcript, encoding="utf-8")
+        env = st.conda_env()
+        env["MFA_ROOT_DIR"] = str(work / "root")    # モデルの展開が、ほかの MFA とぶつからないように
+        # 辞書はアプリと同じ作り方（絞り込みと、辞書に無い語の補い）。補いと警告は標準出力に出る。
         dictionary = work / "dictionary.dict"
-        st.filter_dictionary(st.resolve_dictionary("japanese_mfa"), transcript, dictionary)
+        st.build_dictionary(st.resolve_dictionary("japanese_mfa"), transcript, dictionary, env, work)
         acoustic = st.resolve_acoustic_model("japanese_mfa")
         cfg = work / "config.yaml"
         cfg.write_text(CONFIG, encoding="utf-8")
 
-        env = st.conda_env()
-        env["MFA_ROOT_DIR"] = str(work / "root")    # モデルの展開が、ほかの MFA とぶつからないように
         out = work / "out"
         cmd = [st.find_mfa(env), "align", str(corpus), str(dictionary), str(acoustic), str(out),
                "--temporary_directory", str(work / "root"), "--clean", "--config_path", str(cfg)]

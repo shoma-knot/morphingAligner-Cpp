@@ -106,6 +106,9 @@ AutoAnchorPipelineResult build_auto_anchors(const AutoAnchorSource& base, const 
             R.error = std::string { name } + " の音素アライメントに失敗しました: " + r->error;
             return R;
         }
+    // 書き起こしについての説明と警告は base / target で同じなので、base の分だけ使う。
+    for (const std::string& s : rsb.value.notes) log("  書き起こし: " + s);
+    for (const std::string& w : rsb.value.warnings) R.warnings.push_back(w);
     R.base_phones   = join_labels(spoken_phones(rsb.value));
     R.target_phones = join_labels(spoken_phones(rst.value));
     log("  base の音素:   " + R.base_phones);

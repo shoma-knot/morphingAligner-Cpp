@@ -6,6 +6,7 @@
     python speech_tools.py --write-marker   # 環境を作った定義を .env に記録（インストールスクリプト用）
     python speech_tools.py --check-marker   # 環境が今の定義で作られていれば終了コード 0
     python speech_tools.py --download-models  # MFA の日本語モデルを取得（インストールスクリプト用）
+    python speech_tools.py --tokenize <in.txt> <out.json>  # MFA の単語分割（align の内部で使う）
 
 C++ 側は要求を JSON ファイルで渡し、結果を JSON ファイルで受け取る。コマンドライン
 引数を一時ファイルのパスだけにしているのは、Windows でコマンドライン経由の日本語
@@ -22,7 +23,10 @@ C++ 側は要求を JSON ファイルで渡し、結果を JSON ファイルで�
     formants: {"ok": true, "times": [...], "tracks": [[F1...], [F2...], ...]}
               未定義のフレームは null。
     align:    {"ok": true, "tiers": [{"name": "words", "intervals": [[start, end, label], ...]},
-                                     {"name": "phones", ...}]}
+                                     {"name": "phones", ...}],
+               "notes": [...], "warnings": [...]}
+              notes は辞書に無い語を補った説明、warnings は補えなかった語やガイドラインから
+              外れた書き方の警告（どちらも利用者向けの文）。
     check:    {"ok": true, "ready": bool, "problems": [...], "warnings": [...], "info": {...}}
               ok はチェック自体が動いたこと。使えるかどうかは ready（false なら problems に理由）。
 
@@ -33,6 +37,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -165,6 +170,163 @@ def filter_dictionary(src, text, dst):
     print(f"dictionary: {n} entries kept", flush=True)
 
 
+# 書き起こしのガイドライン（README「書き起こしの書き方」）で使ってよい文字。全角のひらがな・
+# カタカナ・句読点・中黒・長音符だけ。「ゔ」（U+3094）は MFA の辞書に無いので外す（「ヴ」と書く）。
+GUIDE_CHARS = re.compile(r"[\u3041-\u3093\u3095\u3096\u30a1-\u30fa\u30fc、。・\n]")
+SENTENCE_END = re.compile(r"(?<=[。！？!?\n])")
+MAX_PRON_COMBOS = 16    # 辞書に無い語を補うとき、発音の組み合わせを確率の高い順にいくつまで足すか
+# 区切りを入れるよう警告する、続いたかなの字数。カタカナ語は1語でも 9 字ほどある（ディープラーニング）ので長めにする。
+LONG_HIRAGANA = 12
+LONG_KATAKANA = 12
+
+
+def sentence_of(text, word):
+    """書き起こしのうち word を含む文（句点などで区切ったもの）。見つからなければ全体。"""
+    for s in SENTENCE_END.split(text):
+        if word in s.lower().replace(" ", "_"):    # MFA の語は小文字で、空白は "_"
+            return s.strip()
+    return text.strip()
+
+
+def check_guideline(text):
+    """書き起こしがガイドラインに沿っているかを調べ、外れている点の警告文を返す。"""
+    warnings = []
+    bad = list(dict.fromkeys(c for c in text if not GUIDE_CHARS.match(c)))
+    if bad:
+        shown = "".join(f"「{c}」" if not c.isspace() else "「空白」" for c in bad[:10])
+        more = f" ほか {len(bad) - 10} 種" if len(bad) > 10 else ""
+        warnings.append(f"書き起こしにガイドラインに無い文字があります: {shown}{more}"
+                        "（全角のひらがな・カタカナ・句読点・中黒・「ー」だけで書いてください）")
+    for m in re.finditer(r"[\u3041-\u3096]ー", text):
+        warnings.append(f"ひらがなの後ろに「ー」があります（MFA が「ー」を捨てることがあります）: "
+                        f"{sentence_of(text, m.group().lower())}")
+    # 区切りの無いかなが長く続くと、MFA（sudachi）の語の分け方が崩れやすい（「ははははなをみた」→「ははは｜はな」）。
+    for kind, pattern, limit in (("ひらがな", r"[\u3041-\u3096]+", LONG_HIRAGANA),
+                                 ("カタカナ", r"[\u30a1-\u30fa\u30fc]+", LONG_KATAKANA)):
+        for m in re.finditer(pattern, text):
+            if len(m.group()) >= limit:
+                warnings.append(f"{kind}が区切りなしに {len(m.group())} 字続いています（語の切れ目に読点か中黒を"
+                                f"入れてください）: 「{m.group()}」")
+    return warnings
+
+
+def tokenize_like_mfa(text, env, work):
+    """MFA の日本語の単語分割（sudachi と MFA 独自の結合規則）で書き起こしを語に分ける。
+
+    MFA を import すると Kaldi などの DLL を読むので、MFA と同じく conda 環境の PATH を通した
+    子プロセス（このスクリプトの --tokenize）で行う。書き起こしはファイルで渡す（Windows で
+    コマンドライン経由の日本語が化けるため）。
+    """
+    src, dst = work / "tokenize_in.txt", work / "tokenize_out.json"
+    src.write_text(text, encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve()), "--tokenize", str(src), str(dst)],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                          errors="replace")
+    if proc.returncode != 0 or not dst.exists():
+        raise ToolError(f"単語分割に失敗しました（終了コード {proc.returncode}）\n" + output_tail(proc.stdout))
+    return json.loads(dst.read_text(encoding="utf-8"))["words"]
+
+
+def tokenize_file(src, dst):
+    """--tokenize: src の書き起こしを MFA の日本語トークナイザで分け、語の列を dst に JSON で書く。"""
+    from montreal_forced_aligner.tokenization.japanese import JapaneseTokenizer
+
+    text = pathlib.Path(src).read_text(encoding="utf-8")
+    words = JapaneseTokenizer(ignore_case=True)(text).normalized_text.split()
+    pathlib.Path(dst).write_text(json.dumps({"words": words}, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+def read_dictionary_entries(path):
+    """辞書を {語（小文字）: [(確率, 発音), ...]} にする（確率の書かれていない行は 1）。"""
+    entries = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) < 2 or not cols[0]:
+                continue
+            try:
+                prob = float(cols[1]) if len(cols) >= 3 else 1.0
+            except ValueError:
+                prob = 1.0
+            entries.setdefault(cols[0].lower(), []).append((prob, cols[-1]))
+    return entries
+
+
+def segment_word(word, entries):
+    """word を辞書の語の並びに分ける（区切りの数が最少になる分け方）。分けられなければ None。"""
+    n = len(word)
+    best = [None] * (n + 1)
+    best[0] = []
+    for i in range(n):
+        if best[i] is None:
+            continue
+        for j in range(i + 1, n + 1):
+            if word[i:j] in entries and (best[j] is None or len(best[i]) + 1 < len(best[j])):
+                best[j] = best[i] + [word[i:j]]
+    return best[n]
+
+
+def combine_pronunciations(parts, entries, limit=MAX_PRON_COMBOS):
+    """各部分の発音をつないだ候補を、確率の積が高い順に最大 limit 個返す（重複は除く）。
+
+    確率が書かれていない読み（例: 「行か」の /ゆか/ と /いか/）はどれも 1 として残すので、
+    どれが正しいかは整列のときに MFA が音響で選ぶ。
+    """
+    beam = [(1.0, [])]
+    for part in parts:
+        beam = sorted(((p * q, seq + [pron]) for p, seq in beam for q, pron in entries[part]),
+                      key=lambda x: -x[0])[:limit]
+    return list(dict.fromkeys(" ".join(seq) for _, seq in beam))
+
+
+def supplement_dictionary(dictionary, text, env, work):
+    """辞書に無い語を、辞書の語の並びに分けて発音をつないだ行として dictionary に足す。
+
+    MFA と同じ単語分割で書き起こしを語に分け、辞書に無い語（そのままだと <unk> になり、音素は
+    spn になる）を探す。字面で辞書の語の並びに分けられれば、各部分の発音をすべて組み合わせた行を
+    足す（例: スカイツリー → スカイ＋ツリー）。分けた部分は書き起こしの部分文字列なので、
+    filter_dictionary で絞った辞書だけを見ればよい。
+    戻り値は (補った語の説明, 補えなかった語の警告)。どちらも該当する文を添える。
+    """
+    try:
+        words = tokenize_like_mfa(text, env, work)
+    except ToolError as e:
+        return [], [f"辞書に無い語を確認できませんでした: {e}"]
+    entries = read_dictionary_entries(dictionary)
+    notes, warnings, lines = [], [], []
+    for word in dict.fromkeys(words):
+        if word in entries:
+            continue
+        parts = segment_word(word, entries)
+        if not parts:
+            warnings.append(f"辞書に無い語「{word}」を補えませんでした（<unk> / spn になります）: "
+                            f"{sentence_of(text, word)}")
+            continue
+        prons = combine_pronunciations(parts, entries)
+        lines += [f"{word}\t{p}\n" for p in prons]
+        notes.append(f"辞書に無い語「{word}」を {'＋'.join(parts)} として補いました: {sentence_of(text, word)}")
+    if lines:
+        with open(dictionary, "a", encoding="utf-8") as o:
+            o.writelines(lines)
+    return notes, warnings
+
+
+def build_dictionary(src, text, dst, env, work):
+    """整列に使う辞書を dst に作る（絞り込みと、辞書に無い語の補い）。
+
+    戻り値は (補った語の説明, 警告)。警告にはガイドラインから外れた書き方も含める。
+    """
+    filter_dictionary(src, text, dst)
+    notes, warnings = supplement_dictionary(dst, text, env, work)
+    warnings = check_guideline(text) + warnings
+    for s in notes:
+        print("note: " + s, flush=True)
+    for s in warnings:
+        print("warning: " + s, flush=True)
+    return notes, warnings
+
+
 def read_textgrid(path):
     """MFA が書き出した TextGrid を読み、区間ティアを [start, end, label] の列にする。"""
     from praatio import textgrid
@@ -204,7 +366,7 @@ def cmd_align(req):
         lab = work / "utt.lab"
         lab.write_text(text, encoding="utf-8")
         small_dict = work / "dictionary.dict"
-        filter_dictionary(dictionary, text, small_dict)
+        notes, warnings = build_dictionary(dictionary, text, small_dict, env, work)
 
         tg = work / "utt.TextGrid"
         cmd = [
@@ -216,15 +378,17 @@ def cmd_align(req):
         proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               encoding="utf-8", errors="replace")
         print(proc.stdout, flush=True)
+        # 失敗したときも書き起こしの警告を添える（補えなかった語が失敗の原因になりうるため）。
+        hint = "".join("\n警告: " + w for w in warnings)
         if proc.returncode != 0:
             raise ToolError(f"mfa align_one が失敗しました（終了コード {proc.returncode}）\n"
-                            + output_tail(proc.stdout))
+                            + output_tail(proc.stdout) + hint)
         if not tg.exists():
             raise ToolError("アラインメント結果（TextGrid）が出力されませんでした。"
-                               "書き起こしが音声と合っていない可能性があります")
+                            "書き起こしが音声と合っていない可能性があります" + hint)
         tiers = read_textgrid(tg)
         print("align: " + ", ".join(f"{t['name']}={len(t['intervals'])}" for t in tiers), flush=True)
-        return {"ok": True, "tiers": tiers}
+        return {"ok": True, "tiers": tiers, "notes": notes, "warnings": warnings}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -389,6 +553,8 @@ def main():
         return write_marker()
     if sys.argv[1:] == ["--check-marker"]:
         return 0 if marker_matches() else 1
+    if len(sys.argv) == 4 and sys.argv[1] == "--tokenize":
+        return tokenize_file(sys.argv[2], sys.argv[3])
     if sys.argv[1:] == ["--download-models"]:
         try:
             return download_models()

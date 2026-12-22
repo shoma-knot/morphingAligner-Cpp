@@ -41,6 +41,9 @@ struct SegTier {
 // 音素セグメンテーションの結果。
 struct Segmentation {
     std::vector<SegTier> tiers;
+    // 書き起こしについての利用者向けの文（speech_tools.py の align が返す。ログ用）。
+    std::vector<std::string> notes;       // 辞書に無い語を、辞書の語の並びとして補った説明
+    std::vector<std::string> warnings;    // 補えなかった語（<unk> / spn になる）やガイドライン外の書き方
     bool empty() const { return tiers.empty(); }
 
     // 音素ティア（MFA の "phones"。無ければ最後のティア）。無ければ nullptr。
