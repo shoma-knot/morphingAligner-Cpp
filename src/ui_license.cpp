@@ -17,14 +17,16 @@ void draw_license_tab(App& app) {
         const char* name;    // リスト表示名
         const char* path;    // 条文ファイル
     };
-    // バイナリ配布時に条文の同梱が必要なもの（MIT/BSD/OFL/Apache-2.0/MPL-2.0）。zlib 系（GLFW,
-    // tinyfiledialogs）と public domain/MIT-0 の miniaudio は明記義務がないため省略。
+    // バイナリ配布時に条文の同梱が必要なもの（MIT/BSD/OFL/Apache-2.0/MPL-2.0）。zlib の
+    // tinyfiledialogs と public domain/MIT-0 の miniaudio は明記義務がないため省略。SDL3 も zlib だが、
+    // 同梱の yuv2rgb（修正BSD）に義務があるので載せる。
     // Python 環境（parselmouth・MFA など）は配布物に含めず、ユーザーが install-win.bat /
     // install.sh で入れるので、ここには載せない（README で案内する）。
     static const Entry kLicenseEntries[] = {
         { "Gen Interface JP（フォント / OFL v1.1）", "font/Gen Interface JP/OFL.txt" },
         { "Dear ImGui（MIT）", "licenses/imgui.txt" },
         { "ImPlot（MIT）", "licenses/implot.txt" },
+        { "SDL3（zlib、一部は修正BSD）", "licenses/sdl3.txt" },
         { "nlohmann JSON（MIT）", "licenses/nlohmann-json.txt" },
         { "WORLD（修正BSD）", "licenses/world.txt" },
         { "tcmorph（Apache-2.0）", "licenses/tcmorph.txt" },

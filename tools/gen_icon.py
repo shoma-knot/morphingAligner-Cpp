@@ -77,9 +77,9 @@ def render():
 
 
 def write_inc(img, path):
-    """glfwSetWindowIcon にそのまま渡せる RGBA を C++ の配列として書き出す。"""
+    """SDL_SetWindowIcon にそのまま渡せる RGBA を C++ の配列として書き出す。"""
     out = ['// このファイルは tools/gen_icon.py が生成する。手で編集しないこと。',
-           '// glfwSetWindowIcon に渡す RGBA 画素（行優先・各画素 R,G,B,A の 4 バイト）。',
+           '// SDL_SetWindowIcon に渡す RGBA 画素（行優先・各画素 R,G,B,A の 4 バイト）。',
            '']
     for s in SIZES:
         px = list(img.resize((s, s), Image.LANCZOS).convert("RGBA").getdata())

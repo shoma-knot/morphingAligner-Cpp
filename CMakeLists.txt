@@ -29,7 +29,10 @@ endif()
 
 find_package(imgui CONFIG REQUIRED)
 find_package(implot CONFIG REQUIRED)
-find_package(glfw3 CONFIG REQUIRED)
+find_package(SDL3 CONFIG REQUIRED)
+# Linux では libOpenGL.so.0 ではなく libGL.so.1 にリンクする。前者のパッケージ（libopengl0）は Ubuntu
+# 26.04 のデスクトップに最初からは入っておらず、配布物が起動しない。
+set(OpenGL_GL_PREFERENCE LEGACY)
 find_package(OpenGL REQUIRED)
 find_package(tinyfiledialogs CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -46,7 +49,7 @@ set(WORLD_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(third-party/world)
 
 
-# コア: GUI（ImGui / ImPlot / GLFW / OpenGL）に依存しない処理。音声の解析とモーフィング、
+# コア: GUI（ImGui / ImPlot / SDL3 / OpenGL）に依存しない処理。音声の解析とモーフィング、
 # アンカーの整形と自動生成、フォルマントの移動平均、セッション JSON の読み書き、Python
 # ツールの呼び出し。本体と単体テスト（tests/core_test.cpp）の両方がリンクする。
 # ここに GUI のヘッダ（app.hpp など）を読み込むファイルを入れないこと。
@@ -83,7 +86,9 @@ add_executable(morphingAlignerCpp
     src/anchors.cpp
     src/app.cpp
     src/app_icon.cpp
+    src/app_window.cpp
     src/file_jobs.cpp
+    src/fonts.cpp
     src/gl_texture.cpp
     src/jobs.cpp
     src/log.cpp
@@ -101,7 +106,7 @@ add_executable(morphingAlignerCpp
 # なので、リリース時はそちらを更新すること。
 target_compile_definitions(morphingAlignerCpp PRIVATE APP_VERSION="${PROJECT_VERSION}${APP_VERSION_SUFFIX}")
 
-# Windows では実行ファイル自体にもアイコンを埋め込む。glfwSetWindowIcon が設定する
+# Windows では実行ファイル自体にもアイコンを埋め込む。SDL_SetWindowIcon が設定する
 # ウィンドウのアイコンとは別物で、こちらはエクスプローラーの表示やピン留めが参照する。
 # .rc は .ico を絶対パスで指す必要があるため configure_file で展開する。
 if (WIN32)
@@ -120,7 +125,7 @@ target_link_libraries(morphingAlignerCpp PRIVATE
     morphaligner_core
     imgui::imgui
     implot::implot
-    glfw
+    SDL3::SDL3
     OpenGL::GL
     tinyfiledialogs::tinyfiledialogs)
 
