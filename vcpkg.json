@@ -9,6 +9,12 @@
     },
     "implot",
     "sdl3",
+    {
+      "$comment": "sdl3 が D-Bus のヘッダーだけを使う。既定の systemd 対応は libsystemd などを引き込むので切る",
+      "name": "dbus",
+      "default-features": false,
+      "platform": "linux"
+    },
     "tinyfiledialogs",
     "nlohmann-json",
     "eigen3"
