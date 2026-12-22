@@ -30,6 +30,9 @@ endif()
 find_package(imgui CONFIG REQUIRED)
 find_package(implot CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
+# Linux では libOpenGL.so.0 ではなく libGL.so.1 にリンクする。前者のパッケージ（libopengl0）は Ubuntu
+# 26.04 のデスクトップに最初からは入っておらず、配布物が起動しない。
+set(OpenGL_GL_PREFERENCE LEGACY)
 find_package(OpenGL REQUIRED)
 find_package(tinyfiledialogs CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)

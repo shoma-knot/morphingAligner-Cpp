@@ -10,8 +10,9 @@
 
 ## 動作環境
 
-- Windows 10 / 11（x64）、Linux（x64。Ubuntu で確認）
-  - GNOME の Wayland でウィンドウの枠が出ないときは、`libdecor` を入れてください（Ubuntu なら `sudo apt install libdecor-0-0`）
+- Windows 10 / 11（x64）、Linux（x64。Ubuntu 22.04 以降）
+  - Ubuntu 22.04 では `sudo apt install libdecor-0-0` を実行してください。入れなくても動きますが、
+    長い日本語を一度に確定すると消えることがあります
 - OpenGL 3.3 以上を推奨（3.0 でも動きますが、表示が多いと一部が欠けることがあります）
 - 音声解析は日本語のみ対応です
 

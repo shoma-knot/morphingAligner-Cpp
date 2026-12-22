@@ -33,7 +33,7 @@ jobs:
 
   sanitize:
     name: sanitize (linux-x64, ASan + UBSan)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04    # build.yml の linux-x64 と揃える（vcpkg のキャッシュを共有するため）
     env:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
     steps:
@@ -60,8 +60,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-linux-x64-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
-          restore-keys: vcpkg-linux-x64-
+          key: vcpkg-linux-x64-ubuntu-22.04-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          restore-keys: vcpkg-linux-x64-ubuntu-22.04-
 
       - name: 構成
         # 未定義動作は報告だけで続けず、その場で止める（-fno-sanitize-recover）。最適化は CI の

@@ -33,7 +33,10 @@ jobs:
       matrix:
         include:
           - name: linux-x64
-            os: ubuntu-latest
+            # 標準サポートの残っているいちばん古い LTS に固定する。ビルドした環境の glibc より古い環境では
+            # 起動しないので、ここの版が動作環境の下限になる（README の「動作環境」も合わせる）。
+            # ubuntu-latest だと、知らないうちに下限が上がる（v26.11.19 は Ubuntu 24.04 で起動しなかった）。
+            os: ubuntu-22.04
             triplet: x64-linux
             extra_cmake: ""
           - name: windows-x64
@@ -98,8 +101,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-${{ matrix.name }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
-          restore-keys: vcpkg-${{ matrix.name }}-
+          # OS（コンパイラ）が変わると中身を使えないので、キーに入れる。
+          key: vcpkg-${{ matrix.name }}-${{ matrix.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          restore-keys: vcpkg-${{ matrix.name }}-${{ matrix.os }}-
 
       - name: 構成
         shell: bash
@@ -216,6 +220,23 @@ jobs:
           fi
           echo "--- 構成 ---"
           find "$DIR" -type f | sort
+
+      - name: 素の Ubuntu で起動できるか見る（Linux）
+        # ランナーにはいろいろ入っていて不足に気づけないので、素のコンテナで試す。足すのは、デスクトップに
+        # 最初から入っている libGL だけ。--version でも、実行ファイルの要るライブラリと glibc の版は確かめられる。
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          for v in 22.04 24.04 26.04; do
+            echo "--- Ubuntu $v ---"
+            docker run --rm -v "$PWD/${{ steps.package.outputs.dir }}:/app:ro" "ubuntu:$v" sh -c '
+              set -e
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -qq update
+              apt-get -qq install -y --no-install-recommends libgl1 > /dev/null 2>&1
+              /app/morphingAlignerCpp --version'
+          done
 
       - name: アーティファクトとして上げる
         uses: actions/upload-artifact@v7

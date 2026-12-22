@@ -28,6 +28,22 @@ constexpr const char* kAppId = "morphingAligner";
     throw std::runtime_error(std::string { what } + ": " + SDL_GetError());
 }
 
+#if defined(__linux__)
+// Wayland でウィンドウの枠（タイトルバーと閉じるボタン）を出せるか。GNOME は枠をアプリに描かせるので libdecor が
+// 要るが、Ubuntu 22.04 のデスクトップには最初からは入っていない。
+bool wayland_has_frame() {
+    const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+    if (!desktop || std::string { desktop }.find("GNOME") == std::string::npos) return true;
+    if (SDL_SharedObject* lib = SDL_LoadObject("libdecor-0.so.0")) {
+        SDL_UnloadObject(lib);
+        return true;
+    }
+    applog::add("libdecor が無いので X11 で動かします（長い日本語を一度に確定すると消えることがあります。"
+                "Ubuntu では libdecor-0-0 を入れると Wayland で動きます）");
+    return false;
+}
+#endif
+
 // Linux では Wayland を優先し、使えなければ X11 にする。SDL の既定は、コンポジタが fifo-v1 に対応して
 // いないと（GNOME 46 など）X11 になる。X11 だと、一度に確定した文字が 63 バイト（かなで 21 文字）を
 // 超えると SDL が捨ててしまい、長い書き起こしを入力できない（SDL 3.4.12 の X11_HandleKeyEvent）。
@@ -37,7 +53,8 @@ constexpr const char* kAppId = "morphingAligner";
 void choose_video_driver() {
 #if defined(__linux__)
     const char* display = std::getenv("WAYLAND_DISPLAY");
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, display && *display ? "wayland,x11" : "x11,wayland");
+    const bool  wayland = display && *display && wayland_has_frame();
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, wayland ? "wayland,x11" : "x11,wayland");
 #endif
 }
 
