@@ -32,7 +32,6 @@
 #include "freqscale.hpp"
 #include "launch_options.hpp"
 #include "morphing.hpp"
-#include "ot_anchors.hpp"
 #include "session_io.hpp"
 #include "envelope_transport.hpp"
 #include "world_dump.hpp"
@@ -976,159 +975,6 @@ void test_cli_commands() {
 }
 
 // ── セッション JSON ─────────────────────────────────────────
-// ── OT による周波数アンカー ─────────────────────────────────
-// 周波数ごとのパワーを関数で与えて、1フレーム分（nbin 点、0〜fs/2）を作る。
-template <class F>
-std::vector<double> make_frame(int nbin, int fs, F power_of_hz) {
-    std::vector<double> v(static_cast<std::size_t>(nbin));
-    for (int k = 0; k < nbin; ++k) v[static_cast<std::size_t>(k)] = power_of_hz(k * (fs / 2.0) / (nbin - 1));
-    return v;
-}
-
-// 全フレームが同じ包絡（frame）で、frames フレームぶんのチャンネル。
-MorphChannel make_flat_channel(const std::vector<double>& frame, int fs, int frames) {
-    MorphChannel c;
-    c.fs           = fs;
-    c.nbin         = static_cast<int>(frame.size());
-    c.fft_size     = (c.nbin - 1) * 2;
-    c.n_frames     = frames;
-    c.frame_period = kFramePeriodMs;
-    c.duration     = (frames - 1) * kFramePeriodMs / 1000.0;
-    Eigen::MatrixXd sp(c.nbin, frames);
-    for (int i = 0; i < frames; ++i)
-        for (int k = 0; k < c.nbin; ++k) sp(k, i) = frame[static_cast<std::size_t>(k)];
-    c.world.spectrum_parameter.spectrogram = sp;
-    return c;
-}
-
-void test_ot_anchors() {
-    // static にしておく。MSVC は、ラムダの中で使う constexpr のローカル変数にもキャプチャを求める
-    // （GCC は通す。CI の Windows のビルドで落ちた。2026-11-17）。
-    static constexpr int fs = 16000, nbin = 513;
-    OtAnchorParams p;
-    p.min_hz = 1000;
-    p.max_hz = 5000;
-    p.count  = 3;
-    // 設定の範囲・本数・圧縮で1フレームの分位点を求める。
-    const auto quantiles = [](const std::vector<double>& v, const OtAnchorParams& q) {
-        return spectral_quantiles(v.data(), static_cast<int>(v.size()), fs, q.min_hz, q.max_hz, q.count, q.gamma);
-    };
-
-    // 一定の包絡なら、範囲を等分した点になる。
-    {
-        const std::vector<double> flat = make_frame(nbin, fs, [](double) { return 1.0; });
-        const std::vector<double> q    = quantiles(flat, p);
-        expect(q.size() == 3 && near(q[0], 2000, 1e-6) && near(q[1], 3000, 1e-6) && near(q[2], 4000, 1e-6),
-               "ot: 一定の包絡なら範囲を等分する");
-    }
-    // 圧縮（gamma）を小さくすると、弱い帯域にも分位点が寄る（強い低域に引きずられにくくなる）。
-    {
-        const std::vector<double> step = make_frame(nbin, fs, [](double f) { return f < 3000 ? 100.0 : 1.0; });
-        OtAnchorParams            p1 = p, p05 = p;
-        p1.count = p05.count = 1;
-        p1.gamma             = 1.0;
-        p05.gamma            = 0.5;
-        const double m1      = quantiles(step, p1).at(0);
-        const double m05     = quantiles(step, p05).at(0);
-        expect(m1 < 3000 && m05 < 3000 && m05 > m1 + 50, "ot: 圧縮を強めると弱い帯域の重みが増す");
-    }
-    // 山が動けば、分位点も同じだけ動く（山どうしが対応する）。
-    {
-        const auto bump = [](double c) {
-            return [c](double f) { return 1e-6 + std::exp(-0.5 * std::pow((f - c) / 150.0, 2)); };
-        };
-        OtAnchorParams q1 = p;
-        q1.count          = 1;
-        q1.gamma          = 1.0;
-        const std::vector<double> b = make_frame(nbin, fs, bump(2000)), t = make_frame(nbin, fs, bump(2600));
-        const double              mb = quantiles(b, q1).at(0);
-        const double              mt = quantiles(t, q1).at(0);
-        expect(near(mb, 2000, 20) && near(mt, 2600, 20), "ot: 山の位置の移動が分位点の対応になる");
-    }
-    expect(quantiles(make_frame(nbin, fs, [](double) { return 0.0; }), p).empty(), "ot: 質量が 0 なら空");
-
-    // 時間アンカーごとに作り直す。時間はそのまま、周波数アンカーは置き換え、両側とも昇順。
-    const std::vector<double> fb = make_frame(nbin, fs, [](double f) { return 1.0 / (1.0 + f / 500.0); });
-    const std::vector<double> ft = make_frame(nbin, fs, [](double f) { return 1.0 / (1.0 + f / 1500.0); });
-    const MorphChannel        cb = make_flat_channel(fb, fs, 100), ct = make_flat_channel(ft, fs, 100);
-    const std::vector<Anchor> in = { { 0.1, 0.12, { { 700, 800 } } }, { 0.3, 0.35, {} } };
-    OtAnchorParams            pa = p;
-    pa.count                     = 5;
-    const OtAnchorResult r       = make_ot_freq_anchors(cb, ct, in, pa);
-    bool ok = r.ok() && r.anchors.size() == 2 && r.n_freq == 10 && r.skipped == 0 && near(r.anchors[0].base_t, 0.1)
-           && near(r.anchors[1].target_t, 0.35);
-    for (const Anchor& a : r.anchors) {
-        ok &= a.freqs.size() == 5;
-        for (std::size_t j = 1; j < a.freqs.size(); ++j)
-            ok &= a.freqs[j].base_f > a.freqs[j - 1].base_f && a.freqs[j].target_f > a.freqs[j - 1].target_f;
-    }
-    expect(ok, "ot: 時間アンカーはそのままで、周波数アンカーを昇順に作り直す" + (r.ok() ? "" : "（" + r.error + "）"));
-    // target の方が高域寄りの包絡なので、同じ分位点は target の方が高い周波数になる。
-    expect(r.ok() && r.anchors[0].freqs[2].target_f > r.anchors[0].freqs[2].base_f,
-           "ot: 高域寄りの包絡の側で分位点が高くなる");
-
-    // 無音に近い時刻（最大のフレームより 40 dB 以上小さい）には打たない。
-    {
-        MorphChannel quiet = cb;
-        quiet.world.spectrum_parameter.spectrogram.rightCols(50) *= 1e-6;    // 後半を -60 dB に
-        const OtAnchorResult rq = make_ot_freq_anchors(quiet, ct, { { 0.1, 0.1, {} }, { 0.45, 0.45, {} } }, pa);
-        expect(rq.ok() && rq.skipped == 1 && rq.anchors[0].freqs.size() == 5 && rq.anchors[1].freqs.empty()
-                 && !rq.warnings.empty(),
-               "ot: 無音に近い時間アンカーには周波数アンカーを打たない");
-    }
-    expect(!make_ot_freq_anchors(cb, ct, {}, pa).ok(), "ot: 時間アンカーが無ければ失敗");
-    OtAnchorParams bad = pa;
-    bad.max_hz         = bad.min_hz;
-    expect(!make_ot_freq_anchors(cb, ct, in, bad).ok(), "ot: 周波数範囲が不正なら失敗");
-
-    // ── 帯ごと ──
-    // 一定の包絡どうしなら、帯の中の分位点は帯を等分した点になり、その対応がそのまま出る。
-    const std::vector<double> flat = make_frame(nbin, fs, [](double) { return 1.0; });
-    const MorphChannel        cf   = make_flat_channel(flat, fs, 100);
-    OtAnchorParams            pb;
-    pb.mode       = OtMode::Bands;
-    pb.band_count = 2;
-    pb.min_hz     = 300;
-    pb.max_hz     = 5000;
-    {
-        // 既存の周波数アンカー 2 本（base 1000→1200, 2500→2800）で帯が 3 つ: [300,1000]↔[300,1200]、
-        // [1000,2500]↔[1200,2800]、[2500,5000]↔[2800,5000]。各帯に 2 本ずつ足して計 8 本。
-        const std::vector<Anchor> ain = { { 0.2, 0.2, { { 2500, 2800 }, { 1000, 1200 } } } };
-        const OtAnchorResult      rb  = make_ot_freq_anchors(cf, cf, ain, pb);
-        const auto&               f   = rb.anchors.at(0).freqs;
-        bool ok = rb.ok() && rb.n_freq == 6 && rb.n_edges == 2 && f.size() == 8;
-        for (std::size_t j = 1; ok && j < f.size(); ++j)
-            ok &= f[j].base_f > f[j - 1].base_f && f[j].target_f > f[j - 1].target_f;
-        expect(ok, "ot 帯ごと: 既存の周波数アンカーの間の帯に足し、全体が昇順になる"
-                     + (rb.ok() ? "" : "（" + rb.error + "）"));
-        // 真ん中の帯（1000–2500 ↔ 1200–2800）を 3 等分した点: 1500→1733.3、2000→2266.7。
-        // 既存のアンカーは元の値のまま残る。
-        ok = ok && near(f[2].base_f, 1000) && near(f[2].target_f, 1200) && near(f[3].base_f, 1500, 1e-6)
-          && near(f[3].target_f, 1200 + 1600.0 / 3, 1e-6) && near(f[4].base_f, 2000, 1e-6)
-          && near(f[4].target_f, 1200 + 3200.0 / 3, 1e-6) && near(f[5].base_f, 2500) && near(f[5].target_f, 2800);
-        expect(ok, "ot 帯ごと: 帯の中は対応する帯どうしの分位点、既存のアンカーはそのまま");
-    }
-    {
-        // 周波数アンカーが無い時間アンカーは、範囲全体が1つの帯になる。
-        const OtAnchorResult rb = make_ot_freq_anchors(cf, cf, { { 0.2, 0.2, {} } }, pb);
-        expect(rb.ok() && rb.anchors[0].freqs.size() == 2 && rb.n_edges == 0, "ot 帯ごと: アンカーが無ければ範囲全体が1帯");
-    }
-    {
-        // 交差した周波数アンカー（base の順と target の順が逆）は帯が対応しないので、元のまま。
-        const std::vector<Anchor> ain = { { 0.2, 0.2, { { 1000, 2000 }, { 2000, 1500 } } } };
-        const OtAnchorResult      rb  = make_ot_freq_anchors(cf, cf, ain, pb);
-        expect(rb.ok() && rb.crossed == 1 && rb.n_freq == 0 && rb.anchors[0].freqs.size() == 2
-                 && near(rb.anchors[0].freqs[0].base_f, 1000) && !rb.warnings.empty(),
-               "ot 帯ごと: 交差したアンカーの時刻にはかけない");
-    }
-    {
-        // 狭すぎる帯（50 Hz 未満）には足さない: 1000–1030 の帯を除く 2 帯に 2 本ずつ。
-        const std::vector<Anchor> ain = { { 0.2, 0.2, { { 1000, 1000 }, { 1030, 1030 } } } };
-        const OtAnchorResult      rb  = make_ot_freq_anchors(cf, cf, ain, pb);
-        expect(rb.ok() && rb.n_freq == 4 && rb.anchors[0].freqs.size() == 6, "ot 帯ごと: 狭すぎる帯には足さない");
-    }
-}
-
 // ── 包絡の凹凸を戻す ────────────────────────────────────────
 // 1 kHz 幅くらいの山を1つ持つ包絡（線形パワー、0〜fs/2 を nbin 点）。
 Eigen::VectorXd peaked(int nbin, int fs, double center_hz) {
@@ -1160,7 +1006,9 @@ std::shared_ptr<const MorphChannel> analyze_vowel(const std::vector<double>& for
 }
 
 void test_restore_contrast() {
-    static constexpr int fs = 16000, nbin = 513;    // static の理由は test_ot_anchors と同じ
+    // static にしておく。MSVC は、ラムダの中で使う constexpr のローカル変数にもキャプチャを求める
+    // （GCC は通す。CI の Windows のビルドで落ちた。2026-11-17）。
+    static constexpr int fs = 16000, nbin = 513;
     const auto    hz = [](int k) { return k * (fs / 2.0) / (nbin - 1); };
 
     // 3つとも同じなら何もしない。
@@ -1229,7 +1077,7 @@ void test_restore_contrast() {
 
 // ── 包絡を OT で補間する ────────────────────────────────────
 void test_envelope_transport() {
-    static constexpr int nbin = 513;    // static の理由は test_ot_anchors と同じ
+    static constexpr int nbin = 513;    // static の理由は test_restore_contrast と同じ
     // bin の位置 c に幅 8 bin の山を1つ持つ包絡（線形パワー）。
     const auto peak = [](double c) {
         std::vector<double> v(nbin);
@@ -1743,7 +1591,6 @@ int main() {
     test_analysis();
     test_launch_options();
     test_auto_anchors();
-    test_ot_anchors();
     test_restore_contrast();
     test_envelope_transport();
     test_tcmorph_engine();

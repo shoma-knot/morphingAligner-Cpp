@@ -75,7 +75,8 @@
   （`morphing_channels`）、アンカーの整形（`build_anchor_matrices`）、WAV 書き出し
 - `src/batch_export.hpp` / `src/batch_export.cpp` — 率を等間隔に変えた WAV の連続書き出し（GUI 非依存）
 - `src/world_dump.hpp` / `src/world_dump.cpp` — 隠しモード（extra-dump）。合成に使った f0 / sp / ap を WAV の隣に npy で書く（GUI 非依存）
-- `src/ot_anchors.hpp` / `src/ot_anchors.cpp` — 1次元の最適輸送（分位点の対応）による周波数アンカーの生成（試作、GUI 非依存）
+- `src/ot_anchors.hpp` / `src/ot_anchors.cpp` — 1次元の最適輸送（分位点の対応）による周波数アンカーの生成（試作、GUI 非依存）。
+  （2026-12-22 に削除。「OT 由来の周波数アンカーを削除」を参照）
 - `src/envelope_transport.hpp` / `.cpp` — 揃えた base/target の包絡を1次元の最適輸送で補間する（包絡の混ぜ方「最適輸送（高域のみ）」（2026-12-22 までの名前は「OT で補間」）と「最適輸送（全帯域）」。試作、GUI 非依存）。
   各フレームで運ぶ帯を決める部分は `plan_transport_bands`（ot_lab が帯を書き出すのにも使う）
 - `src/session_io.hpp` / `src/session_io.cpp` — セッション JSON と文字列の相互変換（tcmorph のアンカー形式も読む。GUI 非依存）
@@ -943,6 +944,7 @@ tcmorph の `mat2json.py` が書き出した `anchors.json` と `manifest.json` 
   manifest の音声で書き出し・標本化周波数の食い違い・音声なし・`--base` / `--target` の優先、引数の解釈。
 
 ### OT 由来の周波数アンカー（試作、2026-09-27、`ot_anchors.cpp`）
+※ 2026-12-22 に削除した（下の「OT 由来の周波数アンカーを削除」）。この節は履歴として残している。
 モーフィングに最適輸送の考え方を使えないか、という検討の最初の試作。エンジン（tcmorph）には手を
 入れず、**OT から周波数アンカーを作って今の `morphing_channels` に渡す**形にした。
 - **考え方**: 1次元では、最適輸送の写像は累積分布の合成 T = F_target⁻¹ ∘ F_base（単調な並べ替え）に
@@ -982,6 +984,7 @@ tcmorph の `mat2json.py` が書き出した `anchors.json` と `manifest.json` 
   分位点が高くなる、無音に近い時刻は打たない、入力の誤り2項目。
 
 ### OT 由来の周波数アンカー: 帯ごと（試作、2026-09-27、ブランチ `experiment/morph-quality`）
+※ 2026-12-22 に削除した（下の「OT 由来の周波数アンカーを削除」）。この節は履歴として残している。
 全帯域の OT はフォルマントの対応をほとんど再現できなかったので、既存の周波数アンカーを帯の端にする
 方式を足した。OT の試作一式はブランチに分けてある（当初 `feature/ot-anchors`、下の「包絡の凹凸を戻す」を足したときに `experiment/morph-quality` へ改名。`main` には入れていない）。
 - **やること**（`OtMode::Bands`）: 時間アンカーごとに、範囲の内側にある既存の周波数アンカーを base_f の
@@ -1757,6 +1760,18 @@ OT の改良案を、GUI を触らずに試すための環境を作った（ユ�
   - fhi–mis を 5 本書き出した WAV は、前の書き出し（`.eval/ot_lab/fhi_mis/app_export/`）と 1 サンプルも違わなかった。
   - 単体テストに、スレッドの数を 1〜4 に変えても結果がビット単位で同じことを足した（計 239 項目）。
 - 分位関数の点の数（nu）を減らす案も測ったが、8192 点で最大 0.55 dB、4096 点で最大 2.3 dB 変わるので、採らなかった。
+
+### OT 由来の周波数アンカーを削除（2026-12-22、ブランチ `experiment/ot-lab`）
+- ユーザーの指示で、試作の「OT 周波数アンカー（試作）」を削除した。2026-09-27 に試作し、ユーザーが聴いて従来法に対する
+  優位性をあまり感じられなかったもの。包絡を OT で補間する2つの混ぜ方（高域のみ・全帯域）は残っている。
+- 消したもの: `src/ot_anchors.hpp` / `.cpp`、アライメントタブの左パネルの折りたたみ（`draw_ot_anchor_controls` と、
+  それだけが使っていた `row_label`）、`speech_controller` の `ot_anchors_ready` / `ot_would_rerun` /
+  `ot_replaced_freq_count` / `run_ot_freq_anchors`、`App::ot`（`OtState`）、単体テストの `test_ot_anchors`（14 項目。
+  計 225 項目になった）。
+- `test_restore_contrast` と `test_envelope_transport` は、`static constexpr` にする理由を `test_ot_anchors` のコメントで
+  説明していたので、その説明を `test_restore_contrast` に移した。
+- セッションの形式は変わらない（OT 周波数アンカーの設定はセッションに保存していなかった）。この機能で作った周波数
+  アンカーは、ふつうの周波数アンカーとしてセッションに入っているので、そのまま読める。
 
 ## MATLAB版との差分
 

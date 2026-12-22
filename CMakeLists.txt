@@ -63,7 +63,6 @@ add_library(morphaligner_core STATIC
     src/formant_smoothing.cpp
     src/launch_options.cpp
     src/morphing.cpp
-    src/ot_anchors.cpp
     src/resource_path.cpp
     src/session_io.cpp
     src/speech_tools.cpp
