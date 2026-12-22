@@ -83,7 +83,9 @@ add_executable(morphingAlignerCpp
     src/anchors.cpp
     src/app.cpp
     src/app_icon.cpp
+    src/app_window.cpp
     src/file_jobs.cpp
+    src/fonts.cpp
     src/gl_texture.cpp
     src/jobs.cpp
     src/log.cpp

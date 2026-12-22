@@ -55,6 +55,8 @@
 - `src/analysis.hpp` / `src/analysis.cpp` — 音声ファイルの WORLD 解析（`analyze_channel` → `MorphChannel`）と
   表示用の要約（`Spectrogram`）。読み込み時に1回だけ行い、表示とモーフィングで共有する（GL非依存）
 - `src/anchor.hpp` — アンカーの型（`Anchor`/`FreqAnchor`）と `Side`（base/target の別）。GUI 非依存
+- `src/app_window.hpp` / `.cpp` — ウィンドウと OpenGL / ImGui / ImPlot のコンテキストの所有者 `AppWindow`
+- `src/fonts.hpp` / `.cpp` — フォントの読み込み
 - `src/gl_texture.hpp` / `src/gl_texture.cpp` — GL テクスチャの所有者 `GlTexture`（RAII、ムーブのみ）
 - `src/app.hpp` / `src/app.cpp` — 状態モデル（`Track`、`App` = `SpeechState` / `MorphState` / `ViewState` /
   `Jobs`）、`apply_track`、テクスチャ生成（ERB 等間隔）、共有 `kColormap`
@@ -1812,6 +1814,10 @@ OT の改良案を、GUI を触らずに試すための環境を作った（ユ�
 - `はい` / `スカイツリー` を `hai1.wav` に整列し、スカイツリーが words の層で1語、音素が s k a i ts ɨ ɾʲ iː になることを
   確かめた。`auto-anchors --transcript "はい!"` で警告が出ることと、ctest（core / speech_tools）が通ることも確かめた。
   GUI の見た目は確かめていない。
+
+### GLFW から SDL3 への移行（2026-12-22、ブランチ `feature/sdl3`）
+- SDL3 に替える前に、GLFW のままウィンドウの処理を `app_window.*`、フォントの読み込みを `fonts.*` に分けた。`main.cpp` に残るのは、引数の処理と
+  メインループの呼び出し。仮想画面で2つのタブを撮り、分ける前と全画素が一致することを確かめた。
 
 ## MATLAB版との差分
 
