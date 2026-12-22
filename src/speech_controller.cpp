@@ -59,14 +59,15 @@ void launch_formant_job(App& app, Side side) {
 }
 
 // 音素セグメンテーション（MFA）を開始する。完了時、音声が差し替わっていたら結果は捨てる。
-void launch_align_job(App& app, Side side, const std::string& text) {
+// report なら、書き起こしについての説明（辞書に無い語を補った）と警告もログに出す。
+void launch_align_job(App& app, Side side, const std::string& text, bool report) {
     Track& tr     = app.track(side);
     tr.align_busy = true;
     const std::string name = tr.name, path = tr.path;
     const AlignParams params = app.speech.align_params;
     applog::add(name + " 音素セグメンテーション中（MFA、数十秒かかります）...");
     app.jobs.tools.launch(
-      [side, name, path, text, params]() -> JobApply {
+      [side, name, path, text, params, report]() -> JobApply {
           const auto           t0 = std::chrono::steady_clock::now();
           Result<Segmentation> r  = run_alignment(path, text, params);
           auto                 seg = std::make_shared<Segmentation>(std::move(r.value));
@@ -77,6 +78,10 @@ void launch_align_job(App& app, Side side, const std::string& text) {
               char buf[128];
               std::snprintf(buf, sizeof buf, " 音素セグメンテーション完了 (%.2f s): ", applog::seconds_since(t0));
               applog::add(name + buf + join_labels(spoken_phones(*seg)));
+              if (report) {
+                  for (const std::string& s : seg->notes) applog::add("書き起こし: " + s);
+                  for (const std::string& s : seg->warnings) applog::add("警告: " + s);
+              }
           }
           return [side, path, seg, ok = r.ok()](App& a) {
               Track& t     = a.track(side);
@@ -143,8 +148,13 @@ void update_formant_ma(App& app) {
 }
 
 void launch_alignment(App& app) {
+    // 書き起こしについての説明と警告は base / target で同じなので、最初の1本の分だけログに出す。
+    bool report = true;
     for (Side s : kSides)
-        if (app.track(s).loaded()) launch_align_job(app, s, app.speech.transcript);
+        if (app.track(s).loaded()) {
+            launch_align_job(app, s, app.speech.transcript, report);
+            report = false;
+        }
 }
 
 void ensure_pending_alignment(App& app) {

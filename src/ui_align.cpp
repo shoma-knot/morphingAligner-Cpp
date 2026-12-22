@@ -107,7 +107,17 @@ void draw_speech_tools_panel(App& app) {
 
     // 書き起こしは base/target 共通（同じ文を読んだ2音声を想定）。ボタンで両方を整列する。
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##transcript", "書き起こし（MFA 用）", &app.speech.transcript);
+    ImGui::InputTextWithHint("##transcript", "書き起こし（MFA 用、ひらがな・カタカナで）", &app.speech.transcript);
+    // 書き方のガイドライン（README「書き起こしの書き方」と同じ。守らないと <unk> / spn になりやすい）。
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("書き起こしの書き方:\n"
+                          "・全角のひらがな、カタカナ、句読点、中黒（・）、長音符（ー）だけで書く\n"
+                          "・漢字と数字はひらがなに開く\n"
+                          "・ひらがなが長く続くときは、語の切れ目に句読点か中黒を入れる\n"
+                          "・カタカナ語と外来語の音はカタカナで書く\n"
+                          "・略語もカタカナで書き、1字ずつ中黒で区切る（エム・エフ・エー）\n"
+                          "・「ー」はカタカナ語の中だけで使い、「～」などは使わない\n"
+                          "辞書に無い語は辞書の語に分けて補い、補えなければログに警告を出します。");
     const bool any_loaded = app.base.loaded() || app.target.loaded();
     const bool busy       = app.base.align_busy || app.target.align_busy;
     ImGui::BeginDisabled(!env_ready || !any_loaded || busy || app.speech.transcript.empty());
