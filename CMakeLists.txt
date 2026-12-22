@@ -65,6 +65,7 @@ add_library(morphaligner_core STATIC
     src/envelope_transport.cpp
     src/formant_smoothing.cpp
     src/launch_options.cpp
+    src/morph_job.cpp
     src/morphing.cpp
     src/resource_path.cpp
     src/session_io.cpp

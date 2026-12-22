@@ -238,10 +238,7 @@ void draw_morph_output(App& app) {
 
     // 連続書き出し中は、同じ音声を取り合わないよう対話的な生成と再生を止める。
     ImGui::BeginDisabled(!ready || batching);
-    if (ImGui::Button("生成して再生")) {
-        m.play_request = true;    // 完了回収時に再生
-        request_morph(app);
-    }
+    if (ImGui::Button("生成して再生")) request_morph(app, /*play=*/true);
     ImGui::EndDisabled();
 
     ImGui::SameLine();
@@ -271,7 +268,7 @@ void draw_morph_output(App& app) {
     ImGui::EndDisabled();
 
     // 実行中インジケータ。
-    if (m.job_running) {
+    if (m.job.running()) {
         ImGui::SameLine();
         ImGui::TextDisabled("生成中...");
     }
@@ -534,8 +531,7 @@ void draw_morph_tab(App& app) {
     // 離したフレーム自体は値が変わらず rates_changed が立たないため、これがないと
     // 最後の率の結果を再生できない（実行中なら pending に畳まれて1回で済む）。
     const bool play_on_release = rates_released && app.morph.autoplay;
-    if (play_on_release) app.morph.play_request = true;
-    if (rates_changed || play_on_release) request_morph(app);
+    if (rates_changed || play_on_release) request_morph(app, play_on_release);
 
     // プロットは出力設定ぶんを下に残して、残り全部を使う。
     ImGui::BeginChild("morph_plots", ImVec2(0, -(out_h + spacing)), true);

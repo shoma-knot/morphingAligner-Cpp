@@ -12,9 +12,9 @@ struct App;
 // sp/ap のテクスチャと dB の範囲を作り直し、以前のモーフィング結果を無効にする。
 void ensure_morph_channels(App& app);
 
-// 非同期でモーフィングを開始する（実行中なら「最新条件で1回だけ再実行」を予約）。
-// 結果を再生したいときは、呼ぶ前に MorphState::play_request を立てる。
-void request_morph(App& app);
+// 今の設定で非同期のモーフィングを始める（実行中なら、終わったあと最新の条件で1回だけやり直す）。
+// play を立てると、できた結果を再生する。base / target がそろっていなければ何もしない。
+void request_morph(App& app, bool play = false);
 
 // 毎フレーム: 完了したモーフィングを回収し、結果とテクスチャを更新する（予約があれば再実行）。
 void poll_morph_job(App& app);

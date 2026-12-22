@@ -3,8 +3,6 @@
 /// @file app.hpp
 /// @brief アプリの状態（トラック・アンカー・音声解析・モーフィング・表示・ジョブ）と読み込みの反映。
 
-#include <chrono>
-#include <future>
 #include <memory>
 #include <string>
 #include <utility>
@@ -20,6 +18,7 @@
 #include "batch_export.hpp"    // BatchExportSettings / BatchExportProgress
 #include "gl_texture.hpp"
 #include "jobs.hpp"
+#include "morph_job.hpp"
 #include "morphing.hpp"    // MorphRates / MorphOutput
 #include "speech_tools.hpp"    // Formants / Segmentation
 
@@ -100,20 +99,7 @@ struct MorphState {
     std::shared_ptr<const MorphChannel> ch[2];
     MorphOutput                         out;           // 再合成の結果（morphed の f0/sp/ap＋wave）
 
-    // 非同期モーフィングジョブ（ワーカーで morphing_channels を実行。GL への反映は
-    // 完了回収時にメインスレッドで行う）。実行中の再要求は pending に畳んで最新条件で1回だけ再実行。
-    //
-    // 再生の予約は「要求」と「実行中のジョブ」で分けて持つ。実行中に再要求が来ると
-    // pending に畳まれるため、1つの旗を使い回すと古い率の結果が再生されてしまう。
-    //   play_request … 次に開始するモーフィングの結果を再生する
-    //   job_play     … 実行中のジョブが完了したら再生する（開始時に確定）
-    std::future<MorphOutput>              job;
-    bool                                  job_running  = false;
-    bool                                  job_pending  = false;    // 実行中に来た再要求
-    bool                                  play_request = false;
-    bool                                  job_play     = false;
-    int                                   epoch = 0, job_epoch = 0;    // base/target の世代
-    std::chrono::steady_clock::time_point job_t0;                      // 計測用
+    MorphJob    job;           // 非同期の計算（GL への反映は、受け取ったあとメインスレッドで行う）
     // 前回ログに出した警告。アンカーが同じなら毎回同じ内容になるので、変わったときだけ出す。
     std::vector<std::string> last_warnings;
     // 直前の生成にかかった時間 [ms]（連続書き出しの所要時間の見積もりに使う。未生成なら 0）。
