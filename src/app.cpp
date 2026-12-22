@@ -7,18 +7,10 @@
 #include <utility>
 #include <vector>
 
-#include <GLFW/glfw3.h>
+#include <SDL3/SDL_opengl.h>
 
 #include "freqscale.hpp"
 #include "log.hpp"
-
-
-// Windows の GL ヘッダ（gl.h）は OpenGL 1.1 までしか定義しておらず、1.2 で入った
-// GL_CLAMP_TO_EDGE が無い。値は仕様で決まっているので、無いときだけ自前で定義する
-// （拡張の読み込み（glad など）を入れるほどではないため）。
-#ifndef GL_CLAMP_TO_EDGE
-    #define GL_CLAMP_TO_EDGE 0x812F
-#endif
 
 namespace {
 

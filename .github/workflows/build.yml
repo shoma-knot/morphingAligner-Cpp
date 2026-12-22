@@ -78,7 +78,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xorg-dev libxinerama-dev libxcursor-dev libglu1-mesa-dev \
+            xorg-dev libgl-dev libopengl-dev \
+            libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev libibus-1.0-dev \
             libasound2-dev pkg-config
 
       - name: CMake と Ninja を入れる
@@ -178,7 +179,7 @@ jobs:
           # ライセンス表示が空になったりするが、起動自体はしてしまうので明示的に見る。
           for f in "font/Gen Interface JP/GenInterfaceJP-Regular.ttf" \
                    "font/Gen Interface JP/OFL.txt" \
-                   "licenses/imgui.txt" "licenses/implot.txt" \
+                   "licenses/imgui.txt" "licenses/implot.txt" "licenses/sdl3.txt" \
                    "licenses/nlohmann-json.txt" "licenses/world.txt" \
                    "licenses/tcmorph.txt" "licenses/eigen.txt" \
                    "README.md" \

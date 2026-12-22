@@ -1,36 +1,53 @@
 #include "app_window.hpp"
 
-#include <cstdio>
+#include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 
-#include <imgui.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_opengl3.h>
-#include <implot.h>
+#include <SDL3/SDL.h>
+#define SDL_MAIN_HANDLED    // main は自前のものを使う（SDL に差し替えさせない）
+#include <SDL3/SDL_main.h>
+#include <SDL3/SDL_opengl.h>
 
-#include <GLFW/glfw3.h>
+#include <imgui.h>
+#include <imgui_impl_opengl3.h>
+#include <imgui_impl_sdl3.h>
+#include <implot.h>
 
 #include "app_icon.hpp"
 #include "log.hpp"
 
 namespace {
 
-// ウィンドウのクラス名（X11 の WM_CLASS / Wayland の app_id）。
-// GLFW は既定でこれをウィンドウタイトルから決めるため、タイトルに版を入れると
-// クラス名まで版込みになり、デスクトップエントリの StartupWMClass と一致しなくなって
-// タスクバーのアイコンが外れる。版と切り離すために明示する。
-constexpr const char* kWindowClass = "morphingAligner";
+// アプリの識別名（X11 の WM_CLASS / Wayland の app_id）。デスクトップエントリの StartupWMClass と
+// 一致させる（違うとタスクバーのアイコンが外れる）。タイトルには版が入るので、別に決めておく。
+constexpr const char* kAppId = "morphingAligner";
 
-void glfw_error_callback(int error, const char* description) {
-    std::fprintf(stderr, "GLFW error %d: %s\n", error, description);
+[[noreturn]] void fail(const char* what) {
+    throw std::runtime_error(std::string { what } + ": " + SDL_GetError());
+}
+
+// Linux では Wayland を優先し、使えなければ X11 にする。SDL の既定は、コンポジタが fifo-v1 に対応して
+// いないと（GNOME 46 など）X11 になる。X11 だと、一度に確定した文字が 63 バイト（かなで 21 文字）を
+// 超えると SDL が捨ててしまい、長い書き起こしを入力できない（SDL 3.4.12 の X11_HandleKeyEvent）。
+// WAYLAND_DISPLAY が無いときに Wayland を先に試さないのは、DISPLAY だけで仮想画面（Xvfb）などを
+// 指定しても、実際の画面の Wayland につながってしまうため。
+// 環境変数 SDL_VIDEO_DRIVER があれば、そちらが優先される。
+void choose_video_driver() {
+#if defined(__linux__)
+    const char* display = std::getenv("WAYLAND_DISPLAY");
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, display && *display ? "wayland,x11" : "x11,wayland");
+#endif
 }
 
 }    // namespace
 
 AppWindow::AppWindow(const std::string& title) {
-    glfwSetErrorCallback(glfw_error_callback);
-    if (!glfwInit()) throw std::runtime_error("Failed to initialize GLFW");
+    SDL_SetMainReady();
+    SDL_SetAppMetadata("morphingAligner", nullptr, kAppId);
+    choose_video_driver();
+    if (!SDL_Init(SDL_INIT_VIDEO)) fail("Failed to initialize SDL");
 
     // OpenGL 3.3 core を要求する。3.0 だと ImGui の OpenGL3 バックエンドが頂点オフセット
     // （RendererHasVtxOffset。GL 3.2 以上で有効）を使わず、1つのウィンドウの描画が 16bit
@@ -46,36 +63,42 @@ AppWindow::AppWindow(const std::string& title) {
 
     const char* glsl_version = nullptr;
     for (const GlRequest& req : kGlRequests) {
-        glfwDefaultWindowHints();
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, req.major);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, req.minor);
+        SDL_GL_ResetAttributes();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, req.major);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, req.minor);
         if (req.core) {
-            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);    // macOS で core を作るのに必要
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);    // macOS で core を作るのに必要
         }
-        // タイトルに版を入れてもクラス名が変わらないよう固定する（kWindowClass のコメント参照）。
-        glfwWindowHintString(GLFW_X11_CLASS_NAME, kWindowClass);
-        glfwWindowHintString(GLFW_X11_INSTANCE_NAME, kWindowClass);
-        glfwWindowHintString(GLFW_WAYLAND_APP_ID, kWindowClass);
-
-        window_ = glfwCreateWindow(1280, 720, title.c_str(), nullptr, nullptr);
-        if (window_) {
+        // 拡大表示の画面（Wayland の 150% など）でもぼやけないよう、画面の画素数で描く。
+        window_ = SDL_CreateWindow(title.c_str(), 1280, 720,
+                                   SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        if (!window_) continue;
+        gl_ = SDL_GL_CreateContext(window_);
+        if (gl_) {
             glsl_version = req.glsl;
             break;
         }
+        SDL_DestroyWindow(window_);
+        window_ = nullptr;
     }
     if (!window_) {
-        glfwTerminate();
-        throw std::runtime_error("Failed to create window");
+        const std::string error = SDL_GetError();
+        SDL_Quit();
+        throw std::runtime_error("Failed to create window: " + error);
     }
+#if !defined(_WIN32)
+    // Windows では設定しない。SDL はウィンドウクラスに実行ファイルのアイコン（app_icon.rc.in。全サイズ入り）を
+    // 使うが、ここで設定すると1枚の画像を大小の両方に使ってしまい、縮小した方がぼやける。
     set_window_icon(window_);
-    glfwMakeContextCurrent(window_);
-    glfwSwapInterval(1);    // vsync
+#endif
+    SDL_GL_MakeCurrent(window_, gl_);
+    SDL_GL_SetSwapInterval(1);    // vsync
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
-    ImGui_ImplGlfw_InitForOpenGL(window_, true);
+    ImGui_ImplSDL3_InitForOpenGL(window_, gl_);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
     // OpenGL の版と、描画リストの頂点数上限（16bit インデックスで 65536）を超えられるか。
@@ -83,6 +106,7 @@ AppWindow::AppWindow(const std::string& title) {
     {
         const char* ver     = reinterpret_cast<const char*>(glGetString(GL_VERSION));
         const bool  vtx_off = (ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasVtxOffset) != 0;
+        applog::add(std::string { "ウィンドウ: " } + SDL_GetCurrentVideoDriver());
         applog::add(std::string { "OpenGL: " } + (ver ? ver : "?") + "（頂点オフセット: "
                     + (vtx_off ? "有効" : "無効。描画が多いと表示が欠けることがあります") + "）");
     }
@@ -90,31 +114,78 @@ AppWindow::AppWindow(const std::string& title) {
 
 AppWindow::~AppWindow() {
     ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
     ImPlot::DestroyContext();
     ImGui::DestroyContext();
-    glfwDestroyWindow(window_);
-    glfwTerminate();
+    SDL_GL_DestroyContext(gl_);
+    SDL_DestroyWindow(window_);
+    SDL_Quit();
 }
 
 bool AppWindow::poll_events() {
-    glfwPollEvents();
-    return !glfwWindowShouldClose(window_);
+    bool      open = true;
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        ImGui_ImplSDL3_ProcessEvent(&e);
+        handle_ime_event(e);
+        if (e.type == SDL_EVENT_QUIT) open = false;    // 最後のウィンドウを閉じたときにも届く
+    }
+    return open;
+}
+
+void AppWindow::handle_ime_event(const SDL_Event& e) {
+    // 確定や取り消しのときは空の文字列が届くので、それで消える。
+    if (e.type == SDL_EVENT_TEXT_EDITING) preedit_ = { e.edit.text, e.edit.start, e.edit.length };
+}
+
+void AppWindow::draw_preedit() {
+    if (!SDL_TextInputActive(window_)) preedit_ = {};    // 変換中に入力欄から離れた
+    if (preedit_.text.empty()) return;
+
+    // 入力位置（ImGui の SDL3 用バックエンドが、候補のウィンドウを出す場所として SDL に渡したもの）。
+    SDL_Rect caret {};
+    if (!SDL_GetTextInputArea(window_, &caret, nullptr)) return;
+
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const char*  text   = preedit_.text.c_str();
+    const ImVec2 size   = ImGui::CalcTextSize(text, nullptr, false, screen.x);
+    // 右端からはみ出すなら左へずらす。画面の幅より長ければ、幅いっぱいで折り返す。
+    const ImVec2 pos { std::max(0.0f, std::min(static_cast<float>(caret.x), screen.x - size.x)),
+                       static_cast<float>(caret.y) };
+    const ImVec2 end { pos.x + size.x, pos.y + size.y };
+
+    // 入力欄の外（隣のプロットなど）にも重なるので、最前面に不透明な背景を付けて描く。
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(pos, end, ImGui::GetColorU32(ImGuiCol_PopupBg, 1.0f) | IM_COL32_A_MASK);
+    // 変換の対象の文節（1行に収まっているときだけ）。
+    if (preedit_.sel_start >= 0 && preedit_.sel_length > 0 && size.y < ImGui::GetTextLineHeight() * 1.5f) {
+        const auto x_at = [&](int chars) {
+            const char* p = text;
+            for (int i = 0; i < chars && *p; ++i) SDL_StepUTF8(&p, nullptr);
+            return pos.x + ImGui::CalcTextSize(text, p).x;
+        };
+        dl->AddRectFilled(ImVec2(x_at(preedit_.sel_start), pos.y),
+                          ImVec2(x_at(preedit_.sel_start + preedit_.sel_length), end.y),
+                          ImGui::GetColorU32(ImGuiCol_TextSelectedBg));
+    }
+    dl->AddText(nullptr, 0.0f, pos, ImGui::GetColorU32(ImGuiCol_Text), text, nullptr, screen.x);
+    dl->AddLine(ImVec2(pos.x, end.y), end, ImGui::GetColorU32(ImGuiCol_Text));
 }
 
 void AppWindow::begin_frame() {
     ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
 }
 
 void AppWindow::end_frame() {
+    draw_preedit();
     ImGui::Render();
-    int w, h;
-    glfwGetFramebufferSize(window_, &w, &h);
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(window_, &w, &h);
     glViewport(0, 0, w, h);
     glClearColor(0.10f, 0.10f, 0.11f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    glfwSwapBuffers(window_);
+    SDL_GL_SwapWindow(window_);
 }

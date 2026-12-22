@@ -1,6 +1,6 @@
 #include "gl_texture.hpp"
 
-#include <GLFW/glfw3.h>
+#include <SDL3/SDL_opengl.h>
 
 void GlTexture::reset() {
     if (id_) {

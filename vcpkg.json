@@ -3,12 +3,12 @@
     {
       "name": "imgui",
       "features": [
-        "glfw-binding",
+        "sdl3-binding",
         "opengl3-binding"
       ]
     },
     "implot",
-    "glfw3",
+    "sdl3",
     "tinyfiledialogs",
     "nlohmann-json",
     "eigen3"

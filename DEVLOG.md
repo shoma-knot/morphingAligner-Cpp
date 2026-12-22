@@ -18,6 +18,7 @@
   スペクトログラムに重ね、音素セグメンテーション（MFA）を時間軸を共有した独立プロットに出す。
 - 配布: `v*` タグの push で GitHub Actions が Ubuntu / Windows 版をビルドしリリースに添付する。
   音声解析の Python 環境は同梱せず、利用者が配布物の `install-win.bat` / `install.sh` で作る（README）。
+- ウィンドウは SDL3（2026-12-22 に GLFW から移行）。Linux では Wayland を優先し、日本語入力に対応した。
 - CI: push ごとにビルド確認とコアの単体テスト、各 OS での環境構築＋C++ → Python の結合テスト（`ci.yml`）。
 - リファクタリング（issue #1）: GUI に依存しない処理を静的ライブラリ `morphaligner_core` に分けた（第1段階）。
   base/target の分岐を `Side` に、GL テクスチャを RAII の `GlTexture` にした（第2段階）。
@@ -31,7 +32,7 @@
 
 | レイヤ | 使用ライブラリ | 取得方法 |
 |---|---|---|
-| ウィンドウ/描画 | GLFW + OpenGL3 | vcpkg（`glfw3`, `imgui[glfw-binding,opengl3-binding]`） |
+| ウィンドウ/描画 | SDL3 + OpenGL3 | vcpkg（`sdl3`, `imgui[sdl3-binding,opengl3-binding]`） |
 | GUI / プロット | Dear ImGui 1.92 / ImPlot | vcpkg（`imgui`, `implot`） |
 | ファイルダイアログ | tinyfiledialogs（ネイティブ、Linuxはzenity/kdialog） | vcpkg（`tinyfiledialogs`） |
 | 音声デコード/再生 | miniaudio（C++ラッパ `ma::`） | 同梱 `third-party/miniaudio_cpp/`（pimplラッパ） |
@@ -55,7 +56,7 @@
 - `src/analysis.hpp` / `src/analysis.cpp` — 音声ファイルの WORLD 解析（`analyze_channel` → `MorphChannel`）と
   表示用の要約（`Spectrogram`）。読み込み時に1回だけ行い、表示とモーフィングで共有する（GL非依存）
 - `src/anchor.hpp` — アンカーの型（`Anchor`/`FreqAnchor`）と `Side`（base/target の別）。GUI 非依存
-- `src/app_window.hpp` / `.cpp` — ウィンドウと OpenGL / ImGui / ImPlot のコンテキストの所有者 `AppWindow`
+- `src/app_window.hpp` / `.cpp` — ウィンドウと OpenGL / ImGui / ImPlot のコンテキストの所有者 `AppWindow`、変換中の文字の描画
 - `src/fonts.hpp` / `.cpp` — フォントの読み込み
 - `src/gl_texture.hpp` / `src/gl_texture.cpp` — GL テクスチャの所有者 `GlTexture`（RAII、ムーブのみ）
 - `src/app.hpp` / `src/app.cpp` — 状態モデル（`Track`、`App` = `SpeechState` / `MorphState` / `ViewState` /
@@ -411,6 +412,7 @@ GUI への読み込みと、ウィンドウを開かない処理を、最初の�
 - **同梱条文の選定**: バイナリ配布時に条文明記が必要なもののみ `licenses/` に同梱
   （Dear ImGui/ImPlot/nlohmann JSON=MIT、WORLD=修正BSD、＋フォントの OFL.txt）。
   zlib 系（GLFW, tinyfiledialogs）と public domain/MIT-0（miniaudio）は義務がないため省略。
+  ※ 2026-12-22 に GLFW を SDL3 に替え、`licenses/sdl3.txt` を足した（SDL3 に含まれる yuv2rgb が修正BSD のため）。
 - **条文の等幅表示**: 条文は等幅前提の整形なので、ImGui 埋め込みの ProggyClean を第2フォント
   として追加（`load_fonts()` → `App::mono_font`）し、条文本文だけ `PushFont` で切り替え。
   追加ファイル・追加ライセンス不要（imgui 同梱・MIT）。vcpkg の imgui ポートは
@@ -464,6 +466,7 @@ GUI への読み込みと、ウィンドウを開かない処理を、最初の�
   を生成。ウィンドウアイコン（16/32/48/64px RGBA）は実行ファイルに埋め込み `glfwSetWindowIcon` へ。
 - Windows: `.ico` を `app_icon.rc.in`（configure_file で絶対パス展開）で実行ファイルに埋め込む。
   ※ 2026-09-25 からリソース名は `GLFW_ICON`（ウィンドウクラスのアイコンにも使われる。下の節）。
+  2026-12-22 に SDL3 へ替えたので `APP_ICON` にした（SDL は名前によらず最初のアイコンを使う）。
   rc.exe には `/c65001` を渡す（UTF-8 コメントが化けるため）。.ico は 128px 未満 BMP / 以上 PNG。
 - Linux(GNOME): タスクバーは WM_CLASS で .desktop に紐づけるため、`tools/install-desktop-entry.sh`
   で登録（外に出るのはシンボリックリンク1個、`Path=` で作業ディレクトリを固定、`NoDisplay=true`）。
@@ -1816,8 +1819,32 @@ OT の改良案を、GUI を触らずに試すための環境を作った（ユ�
   GUI の見た目は確かめていない。
 
 ### GLFW から SDL3 への移行（2026-12-22、ブランチ `feature/sdl3`）
+Linux（Wayland + fcitx5）で書き起こしに日本語を入力できなかったので、ウィンドウのライブラリを GLFW 3.4 から SDL3 3.4.12 に替えた。
+
+- 移行の前に入力欄だけの試作を作り、X11 と Wayland でユーザーが打ち比べた。
+
+  | | X11（XWayland） | Wayland |
+  |---|---|---|
+  | 短い文の確定 | 入る | 入る |
+  | 長い文を一度に確定 | 消える（46 バイトまでは入った） | 入る（166 バイトで確認） |
+  | 変換中の文字 | 出なかった | アプリが描けば出る |
+
+  - X11 で消えるのは、SDL が確定した文字を 64 バイトのバッファで受け取り、あふれたときの処理が無いため
+    （`X11_HandleKeyEvent`）。63 バイト（かなで 21 文字）を超えると捨てられる。SDL の main ブランチでも同じ。
+  - SDL の既定では、コンポジタが fifo-v1 に対応していないと X11 になる。GNOME 46 がこれに当たる。
+- そこで Linux では Wayland を優先し、使えなければ X11 にする（`choose_video_driver`）。環境変数 `SDL_VIDEO_DRIVER` で変えられる。
+  どちらで動いているかは起動時のログの「ウィンドウ:」に出る。
+- 変換中の文字は ImGui の SDL3 用バックエンドが入力欄に渡さないので、`AppWindow::draw_preedit` が入力位置に重ねて描く。
+  変換の対象の文節には色を付け、画面の幅より長い文字は折り返す。
 - SDL3 に替える前に、GLFW のままウィンドウの処理を `app_window.*`、フォントの読み込みを `fonts.*` に分けた。`main.cpp` に残るのは、引数の処理と
   メインループの呼び出し。仮想画面で2つのタブを撮り、分ける前と全画素が一致することを確かめた。
+- 拡大表示の画面でもぼやけないよう、画面の画素数で描く（`SDL_WINDOW_HIGH_PIXEL_DENSITY`）。
+- ウィンドウのアイコンは 64px を渡す。SDL は X11 と Windows で1枚しか使わないので、Windows では設定せず、実行ファイルの
+  アイコン（全サイズ入り）に任せる。
+- `app.cpp` で自前定義していた `GL_CLAMP_TO_EDGE` は `SDL_opengl.h` にあるので消した。
+- 確かめたこと: 仮想画面（X11）で、アンカーの追加、時間と周波数の拡大、中ドラッグをして、移行の前と同じ画面になった
+  （違うのはログの秒数と、足した行だけ）。Wayland でも起動した。core_test はすべて成功。
+- まだ確かめていないこと: Windows のビルドと実機での動作（日本語入力、タスクバーのアイコン）、CI のビルド、拡大表示の画面。
 
 ## MATLAB版との差分
 
@@ -1861,6 +1888,12 @@ cmake --build build
 ./bin/morphingAlignerCpp
 ```
 
+- Linux でビルドするには、SDL3 のために次のパッケージが要る（CI の `build.yml` と同じ）。`libdecor-0-dev` が無くてもビルドは
+  通るが、GNOME の Wayland でウィンドウの枠が出ない。
+  ```sh
+  sudo apt install xorg-dev libgl-dev libopengl-dev libwayland-dev libxkbcommon-dev libegl-dev \
+      libdecor-0-dev libibus-1.0-dev libasound2-dev pkg-config
+  ```
 - 実行時に `font/` と `licenses/` を相対パス（カレント起動と bin/ 起動の2候補）で開くので、
   リポジトリ直下（または配布物のルート）から起動する。
 - Windows 機（開発機の1台）では `VCPKG_ROOT=C:\Users\skanno\.vcpkg`。既存の `build/` は
@@ -1892,15 +1925,14 @@ install-win.bat          # Windows（-Yes で非対話）
 
 ## 既知の制約・メモ
 
-- **Linux 開発機（Wayland）ではGUIのスクリーンショットが撮れない**（scrot/importは黒画面、grim未導入）。
-  アプリ自体は正常動作。目視確認はユーザーが `./bin/morphingAlignerCpp` を起動して行う。
+- **Linux の GUI は仮想画面で確認できる**（2026-12-22）。Xvfb で `SDL_VIDEO_DRIVER=x11` を付けて起動し、xdotool で操作して
+  `import -window root` で撮る。`xdotool click` は押す時間が短すぎて ImGui が拾わないことがあるので、`mousedown` と `mouseup` の
+  間を空ける。日本語入力と Wayland での見た目は、ユーザーが実際の画面で確認する。
 - ビルド/起動の検証は「数秒起動してstderrにエラーが出ないこと」で代替している。
 - ヘッドレス検証用の素材は `.test/`（`hai1.wav`, `hai2.wav`, `test_session.json`）。`.gitignore` 対象なので
   マシン間では手で同期する（リポジトリには入らない）。
 - base/target の fs 不一致は未対応（エラーで止める。リサンプリングなし）。
-- macOS / Wayland ネイティブでは `glfwSetWindowIcon` が効かない（XWayland 上では効く）。
-- `app.cpp` で `GL_CLAMP_TO_EDGE` を自前定義している（Windows の GL ヘッダは OpenGL 1.1 までで、1.2 の
-  この定数が無いため。無いときだけ定義する）。
+- GNOME の Wayland では `SDL_SetWindowIcon` が効かない。タスクバーのアイコンにはデスクトップエントリの登録が要る。
 - 書き起こしは base/target 共通なので、別の文を読んだ2音声には音素アライメントを使えない。
 - 環境を手で作った場合（定義のハッシュの印が無い）、インストールスクリプトは「今の定義で作られたもの
   ではない」として作り直しを確認してくる（開発用の .env も同様）。
@@ -1910,12 +1942,8 @@ install-win.bat          # Windows（-Yes で非対話）
   または辞書に無い語（`spn` になる）があると区間がずれる（2026-12-22 から、辞書に無い語は辞書の語の並びに分けて補い、
   補えなければ警告を出す。数字を含む語と、境目で音が変わる語は補えない）。フォルマント・音素セグメンテーションの
   結果は音声を読み直すと消え、セッションにも保存しない（書き起こしだけ保存する）。
-- **Linux（Wayland + fcitx5）で日本語を入力できない**（2026-12-22 に調べた）。GLFW 3.4 は X11 版だけでビルドしているので
-  XWayland の上で動き、fcitx5 とは XIM のルート方式（`XIMPreeditNothing`）でつながる。変換候補と入力中の文字は fcitx の
-  ウィンドウ（画面の下）に出るが、Enter で確定しても入力欄に文字が入らない。推定では、GLFW が fcitx の使ったキーも
-  アプリに知らせるため（`x11_window.c` の KeyPress の処理）、ImGui の1行の入力欄が Enter で編集を終え、あとから届く
-  確定文字が捨てられる（未検証）。GLFW 3.5.1 にも入力メソッドの修正は無く、対応する PR #2130 は未マージ（予定 3.6）。
-  回避策はほかのアプリで書いた文を Ctrl+V で貼ること。
+- **Linux の X11 では、長い日本語を一度に確定すると消える**（63 バイトを超えたとき。SDL 3.4.12 の制限）。Wayland を使えない
+  環境では、短く区切って確定するか、ほかのアプリで書いた文を Ctrl+V で貼る。
 - Windows の GUI 自動確認: 実マウスの操作は前面の別ウィンドウを誤操作しうるので使わない。
   `PostMessage` のクリックは実カーソルが窓外だと GLFW がカーソル離脱として扱い効かない。
   撮影だけなら `PrintWindow`（PW_RENDERFULLCONTENT）で隠れていても撮れる。
@@ -1948,11 +1976,9 @@ install-win.bat          # Windows（-Yes で非対話）
 - Windows 版の実機確認（CI ビルド・.ico 埋め込み・フォント/ライセンスの表示）。
 - Ubuntu 26 への切り替わり（2026-10-19〜）後の CI の確認。
 - ASCII 以外を含むパスで音素アライメントが実際に失敗するかの確認（今は警告を出すだけ）。
-- 日本語入力への対応（「既知の制約・メモ」参照）。ユーザーの方針で、SDL3 への移行を視野に入れて進める（2026-12-22）。
-  SDL3 は Linux で fcitx / ibus と直接やりとりし、X11 でも Wayland でも日本語入力に対応する。ImGui の SDL3 用バックエンドは
-  入力欄の位置を SDL に伝えるので、変換候補がカーソルの近くに出る。移行では、ウィンドウの作成、アイコン、イベント処理、
-  X11 のクラス名の指定など GLFW に依存する部分を書き換え、Windows 版も確かめ直す。小さく済ませる案として、GLFW に
-  vcpkg の overlay port でパッチを当てる（fcitx が使ったキーをアプリに知らせない）方法も検討した。
+- SDL3 版を Windows の実機で確かめる（日本語入力、タスクバーのアイコン、OpenGL 3.3）。
+- リファクタリング（SDL3 への移行とは別のブランチで行う）: モーフィングの非同期処理を `MorphState` から独立したクラスにする、連続書き出しを
+  `ui_morph.cpp` から分ける、スペクトログラムの画素の計算と GL への転送を分ける。
 - 辞書に無い語を補う処理（2026-12-22）を、録音のある文で確かめる（補った語の区間と音素が正しいか）。
 - 音素セグメンテーションの活用: 境界をスペクトログラムにも薄く重ねる、ホバー中の区間を
   スペクトログラム側で強調する、など。

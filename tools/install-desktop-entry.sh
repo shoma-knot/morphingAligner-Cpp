@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
 # デスクトップエントリを登録して、タスクバーにアイコンを出す。
 #
-# GNOME Shell はウィンドウを WM_CLASS で .desktop に紐づけ、そこに書かれたアイコンを
-# 表示する（glfwSetWindowIcon で設定した _NET_WM_ICON は見ない）。そのため登録自体は
+# GNOME Shell はウィンドウを WM_CLASS（Wayland では app_id）で .desktop に紐づけ、そこに書かれたアイコンを
+# 表示する（SDL_SetWindowIcon で設定したアイコンは見ない）。そのため登録自体は
 # 避けられないが、外に出るものはシンボリックリンク1個だけにしてある:
 #
 #   ~/.local/share/applications/morphingaligner.desktop  →  リポジトリ内の実体

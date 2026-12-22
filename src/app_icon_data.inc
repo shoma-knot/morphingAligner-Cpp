@@ -1,5 +1,5 @@
 // このファイルは tools/gen_icon.py が生成する。手で編集しないこと。
-// glfwSetWindowIcon に渡す RGBA 画素（行優先・各画素 R,G,B,A の 4 バイト）。
+// SDL_SetWindowIcon に渡す RGBA 画素（行優先・各画素 R,G,B,A の 4 バイト）。
 
 static const unsigned char kIcon16[16 * 16 * 4] = {
     0x00,0x00,0x00,0x00,0x15,0x15,0x1a,0x5f,0x18,0x18,0x1c,0xdd,0x17,0x17,0x1c,0xfc,
