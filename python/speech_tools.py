@@ -206,7 +206,7 @@ def check_guideline(text):
         for m in re.finditer(pattern, text):
             if len(m.group()) >= limit:
                 warnings.append(f"{kind}が区切りなしに {len(m.group())} 字続いています（語の切れ目に読点か中黒を"
-                                f"入れてください）: 「{m.group()}」")
+                                f"入れることを検討してください）: 「{m.group()}」")
     return warnings
 
 
