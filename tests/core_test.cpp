@@ -1,6 +1,6 @@
 // コアのライブラリ（GUI に依存しない部分）の単体テスト。
 //
-// 対象: 周波数尺度の変換、アンカーの Side による参照、音声の解析（合成音の WAV を一時ディレクトリに作る）、コマンドライン引数、フォルマントの移動平均、モーフィング用のアンカー整形、
+// 対象: 周波数尺度の変換、スペクトログラムの画素の計算、アンカーの Side による参照、音声の解析（合成音の WAV を一時ディレクトリに作る）、コマンドライン引数、フォルマントの移動平均、モーフィング用のアンカー整形、
 // アンカー自動生成、OT による周波数アンカー、包絡の凹凸を戻す処理と OT での補間、非同期のモーフィングの要求のまとめ方、連続書き出し、セッション JSON の読み書き。Python は使わないので、
 // どこで実行してもよい（CI の build.yml がビルド直後に各 OS で実行する）。
 //
@@ -33,6 +33,7 @@
 #include "batch_export.hpp"
 #include "formant_smoothing.hpp"
 #include "freqscale.hpp"
+#include "heatmap.hpp"
 #include "launch_options.hpp"
 #include "morph_job.hpp"
 #include "morphing.hpp"
@@ -74,6 +75,50 @@ void test_freqscale() {
 }
 
 // ── アンカーの Side による参照 ──────────────────────────────
+// ── スペクトログラムの画素 ──────────────────────────────────
+void test_heatmap() {
+    // 色の番号がそのまま赤に入る表（どの値に写されたかを読めるようにする）。
+    ColorLut lut;
+    for (std::size_t i = 0; i < lut.size(); ++i) lut[i] = { static_cast<unsigned char>(i), 0, 0, 255 };
+    const auto red = [](const HeatmapImage& img, int row, int col) {
+        return static_cast<int>(img.rgba[(static_cast<std::size_t>(row) * img.width + col) * 4]);
+    };
+    constexpr int kBins = 129, kFs = 16000;
+
+    // 値 = 周波数 / ナイキスト。行0がナイキスト周波数、最下行が 0 Hz になる。
+    Eigen::MatrixXd ramp(kBins, 2);
+    for (int b = 0; b < kBins; ++b) ramp.row(b).setConstant(static_cast<double>(b) / (kBins - 1));
+    const HeatmapImage img = make_heatmap(ramp, kFs, /*as_db=*/false, { 0.0, 1.0 }, lut);
+    expect(img.width == 2 && img.height == kBins && img.rgba.size() == static_cast<std::size_t>(kBins) * 2 * 4,
+           "heatmap: 横がフレーム、縦がビンの数の画像になる");
+    expect(red(img, 0, 0) >= 254 && red(img, kBins - 1, 0) == 0, "heatmap: 上端がナイキスト周波数、下端が 0 Hz");
+    bool erb_ok = true;
+    for (int r = 0; r < kBins; ++r) {
+        const double hz = freqscale::erb_to_hz(freqscale::hz_to_erb(kFs / 2.0) * (1.0 - static_cast<double>(r) / (kBins - 1)));
+        erb_ok &= std::abs(red(img, r, 1) - hz / (kFs / 2.0) * 255.0) <= 1.01;
+    }
+    expect(erb_ok, "heatmap: 縦は ERB レートの等間隔で、ビンの間は線形に補間する");
+
+    // 左の列だけ大きい値。範囲の外は端の色になる。
+    Eigen::MatrixXd two(kBins, 2);
+    two.col(0).setConstant(5.0);
+    two.col(1).setConstant(-5.0);
+    const HeatmapImage clipped = make_heatmap(two, kFs, false, { 0.0, 1.0 }, lut);
+    expect(red(clipped, 10, 0) == 255 && red(clipped, 10, 1) == 0, "heatmap: 範囲の外は端の色にする");
+
+    // dB: -40 dB は [-60, -20] の真ん中。0 以下のパワーも -120 dB として扱う。
+    Eigen::MatrixXd power = Eigen::MatrixXd::Constant(kBins, 2, 1e-4);
+    power(0, 1)           = 0.0;
+    expect(red(make_heatmap(power, kFs, true, { -60.0, -20.0 }, lut), 5, 0) == 127, "heatmap: as_db なら dB で色を付ける");
+    const ValueRange range = power_db_range(power);
+    expect(near(range.min, -120.0) && near(range.max, -40.0), "heatmap: パワーの範囲を dB で返す");
+
+    expect(make_heatmap(Eigen::MatrixXd(1, 3), kFs, false, { 0.0, 1.0 }, lut).empty()
+             && make_heatmap(Eigen::MatrixXd(kBins, 0), kFs, false, { 0.0, 1.0 }, lut).empty(),
+           "heatmap: ビンかフレームが足りなければ空の画像");
+    expect(!make_heatmap(power, kFs, true, { -40.0, -40.0 }, lut).empty(), "heatmap: 範囲の幅が 0 でも作れる");
+}
+
 void test_anchor_side() {
     Anchor a { 0.1, 0.2, { { 500, 600 } } };
     a.time(Side::Target) += 0.1;
@@ -1711,6 +1756,7 @@ void test_session_json() {
 
 int main() {
     test_freqscale();
+    test_heatmap();
     test_anchor_side();
     test_smooth_formants();
     test_build_anchor_matrices();

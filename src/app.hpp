@@ -17,6 +17,7 @@
 #include "anchors.hpp"    // EdgePoint
 #include "batch_export.hpp"    // BatchExportSettings / BatchExportProgress
 #include "gl_texture.hpp"
+#include "heatmap.hpp"    // ValueRange
 #include "jobs.hpp"
 #include "morph_job.hpp"
 #include "morphing.hpp"    // MorphRates / MorphOutput
@@ -108,7 +109,7 @@ struct MorphState {
     // sp/ap ヒートマップ用テクスチャ（0=base, 1=morphed, 2=target）。
     GlTexture tex_sp[3];
     GlTexture tex_ap[3];
-    double    db_min = 0, db_max = 0;    // sp 共通の dB レンジ
+    ValueRange db_range;    // sp 共通の dB レンジ
 
     // base/target の解析チャンネル（未解析・失敗なら nullptr）。
     const MorphChannel* channel(Side s) const { return ch[side_index(s)].get(); }
