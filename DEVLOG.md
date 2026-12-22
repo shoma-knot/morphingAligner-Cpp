@@ -1,6 +1,6 @@
 # morphingAligner 開発ログ
 
-最終更新: 2026-12-16（現行版 v26.11.19）
+最終更新: 2026-12-22（現行版 v26.11.19）
 
 ## 最終目標
 
@@ -76,7 +76,7 @@
 - `src/batch_export.hpp` / `src/batch_export.cpp` — 率を等間隔に変えた WAV の連続書き出し（GUI 非依存）
 - `src/world_dump.hpp` / `src/world_dump.cpp` — 隠しモード（extra-dump）。合成に使った f0 / sp / ap を WAV の隣に npy で書く（GUI 非依存）
 - `src/ot_anchors.hpp` / `src/ot_anchors.cpp` — 1次元の最適輸送（分位点の対応）による周波数アンカーの生成（試作、GUI 非依存）
-- `src/envelope_transport.hpp` / `.cpp` — 揃えた base/target の包絡を1次元の最適輸送で補間する（包絡の混ぜ方「OT で補間」。試作、GUI 非依存）。
+- `src/envelope_transport.hpp` / `.cpp` — 揃えた base/target の包絡を1次元の最適輸送で補間する（包絡の混ぜ方「最適輸送（高域のみ）」（2026-12-22 までの名前は「OT で補間」）と「最適輸送（全帯域）」。試作、GUI 非依存）。
   各フレームで運ぶ帯を決める部分は `plan_transport_bands`（ot_lab が帯を書き出すのにも使う）
 - `src/session_io.hpp` / `src/session_io.cpp` — セッション JSON と文字列の相互変換（tcmorph のアンカー形式も読む。GUI 非依存）
 - `src/session.hpp` / `src/session.cpp` — セッションのファイル保存/読み込み（音声の解析を含む）と App への適用
@@ -1704,6 +1704,33 @@ OT の改良案を、GUI を触らずに試すための環境を作った（ユ�
   - フォルマントのずれ、中間性、高域の雑音は、ほぼ同じ。
   - 指標だけではどちらが良いか決められない。聴いて比べる。
 
+### 最適輸送（全帯域）をアプリに入れる（2026-12-22、ブランチ `experiment/ot-lab`）
+- ユーザーの指示で、`tools/ot_lab` で最も良かった `ot_detilt_smooth`（gamma=0.3, order=2, sigma=1, taper=1, eps=0）を
+  C++ に移し、包絡の混ぜ方の選択肢「最適輸送（全帯域）」（`EnvelopeMix::TransportFull`）として足した。これまでの
+  「OT で補間」は残し、UI の名前を「最適輸送（高域のみ）」に変えた。既定は平均のまま。引数は固定で UI には出さない
+  （γ と範囲のスライダーは、全帯域のときは使わない）。
+- 範囲の下限はユーザーの指示でアプリの Harvest の F0 の探索範囲の下限（`AnalysisOptions::f0_floor`、40 Hz）に
+  合わせた。Python の `ot_detilt` 系の既定（`variants.LO_HZ`）も 50 Hz から 40 Hz に変えた。`experiments/binsmooth_ot.py`
+  を回し直すと、`s1_taper` の指標はほとんど変わらなかった（harigane 率 0.5 で contrast 0.796 → 0.797、hi_flicker
+  0.867 → 0.867、jag_ratio 0.632 → 0.633）。50 Hz の結果は `.eval/ot_lab/binsmooth_lo50/` に残した。
+- 中身（`envelope_transport.cpp` の `transport_envelopes_full`）は Python と同じ手順で、違いは2つある。
+  - 分位関数を全フレームぶん持たず、平滑化に要る前後 3 フレームを含む 7 フレームぶんだけを使い回す。全フレームぶん
+    持つと、10 秒の音声で 1 GB 近くになるため。
+  - 有声・無声の区切りに使う「モーフ後の各フレームが当たる base / target の時刻」の計算を、`ot_lab.cpp` から本体の
+    `morph_source_times` に移した。`ot_lab dump` もこれを使う。
+- 次のことを確かめた。
+  - `bin/ot_lab dump` に C++ の出力 `transport_full.npy`（と `transport_full.wav`）を足し、Python の `ot_detilt_smooth` と突き合わせた。
+    harigane、hai、fhi–mis（アンカーなし）の率 0.25 / 0.5 / 0.75 の 9 通りで、差は最大 2.3e-10 dB だった。
+  - アプリの `export --envelope-mix ot_full` を extra-dump つきで回した。sp は `transport_full.npy` と一致し、f0 / ap は
+    Python で書き出したもの（`.eval/ot_lab/fhi_mis/export/`）と一致した。
+  - 単体テストを足した（計 238 項目）。一定の包絡のトレンド、モーフ後の時刻、ずれた山が中間に運ばれること、
+    パワーの和、無音と率 0 / 1 では触らないこと、モーフィング全体で凹凸が平均より強いこと、`--envelope-mix ot_full`。
+  - fhi–mis（0.8 秒）を 5 本書き出すのにかかった時間は、平均で 0.89 秒、全帯域の OT で 1.21 秒（解析を含む）。
+- 新しい選択肢は、UI のラジオボタン、`--envelope-mix ot_full`（ファイル名は `<接頭辞>_otfull_r050.wav`）、書き出しの JSON と extra-dump の
+  `envelope_mix`（`transport_full`。extra-dump には固定の引数も残す）、ログにつないだ。記録に残す名前は
+  `envelope_mix_name` にまとめた。
+- 聴感と GUI の見た目は、ユーザーが確かめる。
+
 ## MATLAB版との差分
 
 ※ **旧・自前実装についての比較**。現在は tcmorph（MATLAB 版の移植、丸め誤差レベルで一致を
@@ -1834,6 +1861,7 @@ install-win.bat          # Windows（-Yes で非対話）
 - `export` / `auto-anchors` の拡張: 1本だけの書き出し（任意の率）、複数のペアの一括処理、最大フォルマントを base / target で
   別々に指定する（今は GUI と同じく共通）、MFA を使う結合テスト（CI に使える音声を用意する必要がある）。
 - 包絡の OT の改良（`tools/ot_lab/` で試す）。有望な案は `morphaligner_core` に移し、Python の出力を正解として単体テストで照合する。
+  （2026-12-22 に `ot_detilt_smooth` を「最適輸送（全帯域）」として移した。聴感の確認が残っている）
 - CI に ThreadSanitizer を足す（GUI のジョブ（`JobQueue`・非同期のモーフィング・音声解析のジョブ）を GUI から
   切り離してテストできるようになってから。今は `core_test` で通るスレッドの処理が `auto-anchors` と `export` の2か所だけ）。
 - 済: 時間アンカーの個別削除（右クリック）、対応線、周波数アンカー、モーフィング本体（tcmorph）、

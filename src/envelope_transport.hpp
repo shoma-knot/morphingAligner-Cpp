@@ -85,3 +85,50 @@ std::vector<FrameBands> plan_transport_bands(const Eigen::MatrixXd& mix, const E
 TransportStats transport_envelopes(Eigen::MatrixXd& mix, const Eigen::MatrixXd& ref, const Eigen::MatrixXd& tgt,
                                    const AnchorMatrices& am, double end_ref, double end_tgt, double frame_s,
                                    const MorphRates& rate, int fs, double gamma, double lo_hz, double hi_hz);
+
+// ── 最適輸送（全帯域）（EnvelopeMix::TransportFull、2026-12-22）──
+// tools/ot_lab の ot_detilt_smooth（gamma=0.3, order=2, sigma=1, taper=1, eps=0）を移したもの。Python の
+// 実装（tools/ot_lab/otlab/variants.py）が参照の実装で、bin/ot_lab dump が書く ot_full.npy と突き合わせる。
+//   1. 揃えた base / target の dB 包絡から、大まかな形（トレンド）を引く。トレンドは、範囲をメル周波数で 0〜1 に
+//      写した u の上の余弦級数 ψ_0 = 1、ψ_k = √2 cos(πku) の 0〜order 次。係数は全 bin の台形則で求める。
+//   2. 残り（局所成分。包絡 ÷ トレンド）を gamma 乗した質量を、範囲全体を1つの帯として変位補間する。
+//      分位関数は全フレームで共通の u の格子（nu 点）で引き、時間方向にガウス窓（標準偏差 sigma フレーム、
+//      ±3σ）で平均する（1次元の Wasserstein の重心。山の位置を前後のフレームでそろえ、フレームごとのちらつきを
+//      抑える）。無音のフレームと、base / target の両方で有声かどうかが変わる所はまたがない。平滑化の効きは
+//      率 s で w(s) = 4s(1−s) に弱める（s = 0 / 1 で base / target に戻る）。
+//   3. 補間した分布から密度を作り直し、範囲の両端を局所成分の幾何補間に合わせて（dB で直線の補正）、トレンドの
+//      線形補間（dB）を掛け戻す。各フレームのパワーの和は平均のまま。
+// 周波数アンカーは使わない（tcmorph が揃えた後の包絡をそのまま運ぶ）。
+struct FullTransportOptions {
+    double gamma = 0.3;    // 質量 = 局所成分^gamma
+    int    order = 2;      // トレンドの次数
+    // 範囲 [Hz]。下限はアプリの Harvest の F0 の探索範囲の下限（AnalysisOptions::f0_floor、40 Hz）に合わせる
+    // （ユーザーの指示）。上限はナイキスト周波数で切り詰める。
+    double lo_hz = AnalysisOptions {}.f0_floor;
+    double hi_hz = 1e9;
+    double sigma = 1.0;      // 時間方向の平滑化の標準偏差 [フレーム]（0 なら平滑化しない）
+    bool   taper = true;     // 平滑化の効きを w(s) = 4s(1−s) で弱める
+    int    nu    = 32768;    // 分位関数を引く u の格子の点の数
+};
+
+struct FullTransportStats {
+    int frames = 0;    // 補間したフレーム数
+};
+
+// 包絡のトレンド [dB]（(n_bins, n_frames)）。sp は (n_bins, n_frames) の線形パワー、bin b の周波数は
+// b * fs / (2 * n_bins)（tcmorph の中間の軸）。lo_hz〜hi_hz の外は範囲の端の値で延ばす（単体テスト用に公開）。
+Eigen::MatrixXd spectral_trend_db(const Eigen::MatrixXd& sp, int fs, int order, double lo_hz, double hi_hz);
+
+// モーフ後の各フレーム（時刻 j * frame_s）が、base / target のどの時刻に当たるか [s]（n_frames 行 2 列。
+// 0 列目が base、1 列目が target）。tcmorph と同じく、時間アンカーの区間の長さを tx で幾何補間して積み上げ、
+// 区間の中は線形。時間アンカーの順序が逆なら空を返す。
+Eigen::MatrixXd morph_source_times(const AnchorMatrices& am, double end_ref, double end_tgt, double frame_s, double tx,
+                                   int n_frames);
+
+// 包絡を全帯域の OT で混ぜる（EnvelopeMix::TransportFull の中身）。mix は tcmorph が混ぜた包絡（平均）で、
+// これを書き換える。ref / tgt は同じ格子に揃えた base / target の包絡（sl = 0 / 1 で合成したもの）。
+// voiced はフレームごとに base / target の両方で有声か（n_frames 個。空なら全フレーム有声とみなす）。
+// 無音のフレーム（パワーの和が最大のフレームより 40 dB 以上小さい）は平均のまま。
+FullTransportStats transport_envelopes_full(Eigen::MatrixXd& mix, const Eigen::MatrixXd& ref, const Eigen::MatrixXd& tgt,
+                                            const std::vector<bool>& voiced, double sl, int fs,
+                                            const FullTransportOptions& opt = {});

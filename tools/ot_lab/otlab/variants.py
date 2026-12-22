@@ -53,6 +53,11 @@ def ot_full(d: Dump, gamma: float = 0.3, lo_hz: float = 50.0, hi_hz: float = 1e9
     return mix
 
 
+# トレンドを求め、変位補間する範囲の下限 [Hz]。アプリの Harvest の F0 の探索範囲の下限（src/analysis.hpp の
+# AnalysisOptions::f0_floor、40 Hz）に合わせる（2026-12-22 にユーザーの指示で 50 Hz から変えた）。
+LO_HZ = 40.0
+
+
 def _mel(f):
     return 1127.0 * np.log1p(np.asarray(f) / 700.0)
 
@@ -90,7 +95,7 @@ def trend_basis(f: np.ndarray, order: int, lo_hz: float, hi_hz: float) -> tuple[
     return W, psi(np.clip(u, 0.0, 1.0))
 
 
-def spectral_trend(d: Dump, sp: np.ndarray, order: int, lo_hz: float = 50.0, hi_hz: float = 1e9) -> np.ndarray:
+def spectral_trend(d: Dump, sp: np.ndarray, order: int, lo_hz: float = LO_HZ, hi_hz: float = 1e9) -> np.ndarray:
     """包絡の大まかな形（傾き）[dB]、(n_frames, n_bins)。
 
     dB の包絡を、lo_hz〜hi_hz をメル周波数で 0〜1 に写した軸の上の余弦級数で、0〜order 次まで近似する
@@ -105,7 +110,7 @@ def spectral_trend(d: Dump, sp: np.ndarray, order: int, lo_hz: float = 50.0, hi_
     return (y @ W.T) @ B.T
 
 
-def detilt(d: Dump, order: int, lo_hz: float = 50.0, hi_hz: float = 1e9):
+def detilt(d: Dump, order: int, lo_hz: float = LO_HZ, hi_hz: float = 1e9):
     """(傾き_base, 傾き_target, 残り_base, 残り_target)。傾きは dB、残りは線形パワー（包絡 ÷ 傾き）。"""
     t_ref = spectral_trend(d, d.ref, order, lo_hz, hi_hz)
     t_tgt = spectral_trend(d, d.tgt, order, lo_hz, hi_hz)
@@ -120,7 +125,7 @@ def full_band(d: Dump, lo_hz: float, hi_hz: float) -> Band:
     return Band(a, b, a, b)
 
 
-def ot_detilt(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = 50.0, hi_hz: float = 1e9) -> np.ndarray:
+def ot_detilt(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = LO_HZ, hi_hz: float = 1e9) -> np.ndarray:
     """傾きを除いてから全帯域を変位補間する（2026-12-14）。
 
     全帯域を1つの分布として運ぶと（ot_full）、base と target の傾き（低域と高域の比）の違いをそろえるために、質量が
@@ -225,7 +230,7 @@ def smooth_in_time(v: np.ndarray, seg: np.ndarray, frames: np.ndarray, sigma: fl
     return out
 
 
-def detilt_smooth_plan(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = 50.0, hi_hz: float = 1e9,
+def detilt_smooth_plan(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = LO_HZ, hi_hz: float = 1e9,
                        sigma: float = 1.0, eps: float = 0.0, nu: int = 32768, taper: bool = True) -> SmoothPlan:
     t_ref, t_tgt, r_ref, r_tgt = detilt(d, int(order), lo_hz, hi_hz)
     band = full_band(d, lo_hz, hi_hz)
@@ -277,7 +282,7 @@ def density_from_quantiles(u: np.ndarray, q: np.ndarray, total: float, first: in
     return np.power(np.maximum(total * dens, 0.0), 1.0 / gamma)
 
 
-def ot_detilt_smooth(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = 50.0, hi_hz: float = 1e9,
+def ot_detilt_smooth(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = LO_HZ, hi_hz: float = 1e9,
                      sigma: float = 1.0, eps: float = 0.0, nu: int = 32768, taper: float = 1.0) -> np.ndarray:
     """ot_detilt に、時間方向の平滑化（案1）と質量の下限（案2）を足したもの（2026-12-14）。
 
@@ -323,7 +328,7 @@ def ot_detilt_smooth(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float =
     return mix
 
 
-def ot_detilt_binsmooth(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = 50.0, hi_hz: float = 1e9,
+def ot_detilt_binsmooth(d: Dump, gamma: float = 0.3, order: int = 2, lo_hz: float = LO_HZ, hi_hz: float = 1e9,
                         sigma: float = 1.0, taper: float = 1.0) -> np.ndarray:
     """ot_detilt の出力を、ビンごとに時間方向に平滑化したもの（2026-12-16。ot_detilt_smooth との比較用）。
 

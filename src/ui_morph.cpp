@@ -67,11 +67,18 @@ bool draw_morph_sliders(App& app, bool& released) {
     ImGui::SameLine();
     // 「平均＋凹凸を戻す」（EnvelopeMix::AverageRestore）は、ユーザーの指示で一旦 UI から外した
     // （2026-11-17）。処理（restore_envelope_contrast）と単体テストは残してある。
-    post_changed |= ImGui::RadioButton("OT で補間", &mix, static_cast<int>(EnvelopeMix::Transport));
+    // 「最適輸送（高域のみ）」は 2026-12-22 まで「OT で補間」と呼んでいた（ユーザーの指示で名前を変えた）。
+    post_changed |= ImGui::RadioButton("最適輸送（高域のみ）", &mix, static_cast<int>(EnvelopeMix::Transport));
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("右の範囲の中では、揃えた base と target の包絡を平均せず、包絡の間で質量を運んで補間します\n"
                           "（1次元の最適輸送）。範囲の外は平均のままです。ずれた山は平らな2つの山ではなく中間の位置の\n"
                           "1つの山になります。周波数アンカーがあれば、周波数アンカーで区切った区間の中だけで運びます。");
+    ImGui::SameLine();
+    post_changed |= ImGui::RadioButton("最適輸送（全帯域）", &mix, static_cast<int>(EnvelopeMix::TransportFull));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("包絡の大まかな形（傾き）を除いた残りを、40 Hz からナイキスト周波数までの全体で、揃えた base と\n"
+                          "target の間で運んで補間します（1次元の最適輸送）。フレームごとのちらつきは、時間方向の平滑化で\n"
+                          "抑えます。周波数アンカーは使いません。右の γ と範囲は使いません（値は固定）。");
     post.envelope = static_cast<EnvelopeMix>(mix);
 
     ImGui::SameLine();

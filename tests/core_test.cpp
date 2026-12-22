@@ -498,7 +498,12 @@ void test_launch_options() {
                  && near(p.transport_hi_hz, 10000.0),
                "launch: --envelope-mix ot と γ・範囲を読める" + (r.ok() ? "" : "（" + r.error + "）"));
     }
-    expect(fails_with(ex({ "--count", "3", "--out", "o", "--envelope-mix", "restore" }), "--envelope-mix は average か ot"),
+    {
+        const auto rf = ex({ "--count", "3", "--out", "o", "--envelope-mix", "ot_full" });
+        expect(rf.ok() && rf.value.exp.post.envelope == EnvelopeMix::TransportFull,
+               "launch: --envelope-mix ot_full を読める" + (rf.ok() ? "" : "（" + rf.error + "）"));
+    }
+    expect(fails_with(ex({ "--count", "3", "--out", "o", "--envelope-mix", "restore" }), "--envelope-mix は average、ot、ot_full"),
            "launch: 知らない混ぜ方（凹凸を戻す方式は選べない）");
     expect(fails_with(ex({ "--count", "3", "--out", "o", "--ot-gamma", "0.5" }), "--ot-gamma は --envelope-mix ot と一緒に"),
            "launch: ot なしの --ot-gamma は誤り");
@@ -1334,6 +1339,72 @@ void test_envelope_transport() {
                 if (k * hz < 5000.0 - hz) shape &= near(o[k] / a[k], r, 1e-9);
         }
         expect(shape, "transport: 既定の範囲では 5 kHz より下の形は平均のまま");
+    }
+
+    // ── 最適輸送（全帯域）──
+    // トレンド: 一定の包絡なら一定。範囲の外は端の値で延ばす（余弦の積分を台形則で求めるぶんの誤差が、この格子で
+    // 0.002 dB ほど残る。tools/ot_lab の trend_basis でも同じ）。
+    {
+        const Eigen::MatrixXd flat  = Eigen::MatrixXd::Constant(nbin, 2, 1e-3);
+        const Eigen::MatrixXd trend = spectral_trend_db(flat, 16000, 2, 40.0, 1e9);
+        expect((trend.array() - (-30.0)).abs().maxCoeff() < 0.01, "transport_full: 一定の包絡のトレンドは一定");
+    }
+    // モーフ後の時刻: アンカーが無ければ全体を伸び縮みさせるだけ（tx = 0 なら base の長さ、1 なら target の長さ）。
+    {
+        AnchorMatrices none;
+        const Eigen::MatrixXd t0 = morph_source_times(none, 1.0, 2.0, 0.1, 0.0, 6);
+        const Eigen::MatrixXd t1 = morph_source_times(none, 1.0, 2.0, 0.1, 1.0, 6);
+        expect(t0.rows() == 6 && near(t0(5, 0), 0.5) && near(t0(5, 1), 1.0) && near(t1(5, 0), 0.25) && near(t1(5, 1), 0.5),
+               "transport_full: モーフ後の各フレームが当たる base / target の時刻");
+        AnchorMatrices inv;
+        inv.t_ref = Eigen::VectorXd::Constant(1, 0.5);
+        inv.t_tgt = Eigen::VectorXd::Constant(1, 3.0);    // target の終端より後ろ
+        expect(morph_source_times(inv, 1.0, 2.0, 0.1, 0.5, 6).rows() == 0, "transport_full: 時間アンカーが逆なら空");
+    }
+    // ずれた山は中間の位置へ運ばれ、フレームのパワーは平均のまま。無音のフレームと率 0 / 1 は触らない。
+    {
+        constexpr int nf = 7;
+        Eigen::MatrixXd      R(nbin, nf), T(nbin, nf), M(nbin, nf);
+        for (int j = 0; j < nf; ++j) {
+            const double g = j == nf - 1 ? 1e-6 : 1.0;    // 最後のフレームは 60 dB 小さい（無音）
+            for (int k = 0; k < nbin; ++k) {
+                R(k, j) = g * ref[static_cast<std::size_t>(k)];
+                T(k, j) = g * tgt[static_cast<std::size_t>(k)];
+                M(k, j) = std::sqrt(R(k, j) * T(k, j));
+            }
+        }
+        Eigen::MatrixXd                 out = M;
+        const FullTransportStats st  = transport_envelopes_full(out, R, T, {}, 0.5, 16000);
+        bool                     ok  = st.frames == nf - 1 && out.col(nf - 1) == M.col(nf - 1);
+        for (int j = 0; j + 1 < nf; ++j) {
+            Eigen::Index top = 0;
+            out.col(j).maxCoeff(&top);
+            ok &= std::abs(static_cast<int>(top) - 130) <= 2 && out(top, j) > 30.0 * M(130, j)
+                  && near(out.col(j).sum(), M.col(j).sum(), M.col(j).sum() * 1e-9);
+        }
+        expect(ok, "transport_full: ずれた山は中間の位置に1つの山になり、パワーは平均のまま（無音は触らない）");
+        Eigen::MatrixXd o0 = M, o1 = M;
+        expect(transport_envelopes_full(o0, R, T, {}, 0.0, 16000).frames == 0 && o0 == M
+                 && transport_envelopes_full(o1, R, T, {}, 1.0, 16000).frames == 0 && o1 == M,
+               "transport_full: 率 0 / 1 では何もしない");
+
+    }
+    // モーフィング全体で: 凹凸が平均より強く、フレームのパワーは平均と同じ。スペクトルの率が 0 なら元の音のまま。
+    {
+        MorphPostOptions full;
+        full.envelope         = EnvelopeMix::TransportFull;
+        const MorphOutput of  = morphing_channels(*vb, *vt, {}, MorphRates::uniform(0.5), full);
+        double            c_f = 0.0;
+        bool              pw  = of.ok() && of.morphed.n_frames == avg5.morphed.n_frames;
+        for (int j = 0; pw && j < avg5.morphed.n_frames; ++j) {
+            c_f += envelope_contrast(of.morphed.sp().col(j), vb->fs);
+            const double pa = avg5.morphed.sp().col(j).sum(), po = of.morphed.sp().col(j).sum();
+            pw &= near(po, pa, pa * 1e-9);
+        }
+        expect(pw && of.transport_frames > 0 && c_f > c_avg,
+               "transport_full: 率 0.5 で凹凸が平均より強く、フレームのパワーは平均と同じ");
+        expect(morphing_channels(*vb, *vt, {}, r0).wave == morphing_channels(*vb, *vt, {}, r0, full).wave,
+               "transport_full: スペクトルの率が 0 なら元の音のまま");
     }
 }
 

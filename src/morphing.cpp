@@ -25,6 +25,16 @@ using Eigen::VectorXd;
 
 namespace {
 
+// 解析した音声の時刻 t [s] での有声（vuv）。いちばん近いフレームの値（vuv が無ければ有声とみなす）。
+// tools/ot_lab の ot_lab dump が vuv.npy を作るときと同じ引き方。
+bool voiced_at(const MorphChannel& ch, double t) {
+    const VectorXd& v = ch.world.source_parameter.vuv;
+    if (v.size() == 0 || !(ch.frame_period > 0.0)) return true;
+    const Eigen::Index i = std::clamp<Eigen::Index>(static_cast<Eigen::Index>(std::lround(t / (ch.frame_period / 1000.0))), 0,
+                                                    v.size() - 1);
+    return v[i] != 0.0;
+}
+
 // 凹凸を測って戻す周波数範囲 [Hz]（フォルマントの帯域）。全帯域で1つの倍率にすると、フォルマントの
 // 無い高域の平らになり方に引っぱられて、フォルマントの帯域を戻しすぎた（hai の組で目標の 1.16 倍）。
 constexpr double kContrastLoHz = 300.0;
@@ -203,6 +213,15 @@ AnchorMatrices build_anchor_matrices(const std::vector<Anchor>& anchors, double 
     return m;
 }
 
+const char* envelope_mix_name(EnvelopeMix e) {
+    switch (e) {
+        case EnvelopeMix::AverageRestore: return "average_restore";
+        case EnvelopeMix::Transport: return "transport";
+        case EnvelopeMix::TransportFull: return "transport_full";
+        default: return "average";
+    }
+}
+
 MorphOutput morphing_channels(const MorphChannel& B, const MorphChannel& T,
                               const std::vector<Anchor>& anchors, const MorphRates& rates,
                               const MorphPostOptions& post) {
@@ -262,6 +281,21 @@ MorphOutput morphing_channels(const MorphChannel& B, const MorphChannel& T,
                 R.warnings.push_back("包絡の混ぜ方を変えられませんでした（base/target の格子のフレーム数が一致しません）");
             } else if (post.envelope == EnvelopeMix::AverageRestore) {
                 R.contrast_gain = restore_envelope_contrast(o.spectrogram, o0.spectrogram, o1.spectrogram, rate.sl, fs);
+            } else if (post.envelope == EnvelopeMix::TransportFull) {
+                // 時間方向の平滑化は、base / target の両方で有声かどうかが変わる所をまたがない。モーフ後の各フレームが
+                // base / target のどの時刻に当たるかを tcmorph と同じ計算で求め、元の解析の vuv を引く（tcmorph は
+                // モーフ後の vuv を全フレーム有声にするので、そちらは使えない）。
+                const double   frame_s = tb.size() >= 2 ? tb[1] - tb[0] : kFramePeriodMs / 1000.0;
+                const auto     nf      = static_cast<int>(o.spectrogram.cols());
+                const MatrixXd src_t   = morph_source_times(am, tb[tb.size() - 1], tt[tt.size() - 1], frame_s, rate.tx, nf);
+                std::vector<bool> voiced;
+                if (src_t.rows() == nf) {
+                    voiced.resize(static_cast<std::size_t>(nf));
+                    for (int j = 0; j < nf; ++j) voiced[static_cast<std::size_t>(j)] = voiced_at(B, src_t(j, 0)) && voiced_at(T, src_t(j, 1));
+                }
+                const FullTransportStats ts = transport_envelopes_full(o.spectrogram, o0.spectrogram, o1.spectrogram, voiced,
+                                                                       rate.sl, fs, FullTransportOptions {});
+                R.transport_frames = ts.frames;
             } else {
                 // フレーム周期は tcmorph と同じく base の最初の2フレームの間隔。
                 const double         frame_s = tb.size() >= 2 ? tb[1] - tb[0] : kFramePeriodMs / 1000.0;

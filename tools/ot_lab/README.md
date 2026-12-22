@@ -39,12 +39,13 @@ WAV にすること（`synth`）だけです。改良案は Python だけで書�
 | `ref.npy` / `tgt.npy` | 揃えた base / target の包絡（sl = 0 / 1 で合成したもの）。OT の運ぶ元と先 |
 | `avg.npy` | tcmorph の平均。「平均」のときに合成に渡す包絡 |
 | `ot.npy` | 現行の OT の出力（照合の正解） |
+| `transport_full.npy` | 最適輸送（全帯域）の C++ の出力（`ot_detilt_smooth` の既定と突き合わせる） |
 | `f0.npy` / `ap.npy` | 合成に渡す F0 と非周期性（sl によらない） |
 | `bands.npy` | 運ぶ帯。各行は [フレーム, a_ref, b_ref, a_tgt, b_tgt]（bin の単位の実数） |
 | `frame_state.npy` | フレームごとの帯の決まり方。0 = 無音、1 = 帯を決められない、2 = 狭すぎて運ぶ帯が無い、3 = 帯を運ぶ |
 | `vuv.npy` | 各フレームでの base / target の有声（1）・無声（0）。(フレーム数, 2) |
 | `src_time.npy` | 各フレームが当たる base / target の時刻 [s]。(フレーム数, 2) |
-| `ref.wav` ほか | `ref` / `tgt` / `avg` / `ot` を合成した音 |
+| `ref.wav` ほか | `ref` / `tgt` / `avg` / `ot` / `transport_full` を合成した音 |
 | `meta.json` | 合成に要る値（fs・fft_size・波形の長さ）と、率・γ・範囲・帯の周波数の目盛り（`hz_per_bin`） |
 
 モーフ後の vuv は、tcmorph が MATLAB 版にならって全フレームを有声にするので使えません。`vuv.npy` は元の解析の
@@ -146,6 +147,7 @@ vuv を、各フレームが当たる base / target の時刻で引いたもの�
 `ot_detilt` は、包絡の大まかな形（傾き）を base / target で別々に引いてから、残りを `ot_full` と同じく1つの帯として
 運ぶ案です。傾きは dB で線形に補間して戻します。傾きは dB の包絡を `lo_hz`〜`hi_hz` のメル周波数の軸の上の
 余弦級数で 0〜`order` 次（既定 2）まで近似したものです。係数は全 bin を使った積分（台形則）で求めます。引数は `gamma`・`order`・`lo_hz`・`hi_hz` です。
+`ot_detilt` の `lo_hz` の既定は 40 Hz です（`variants.LO_HZ`。アプリの Harvest の F0 の探索範囲の下限に合わせたもの）。
 
 `ot_detilt_smooth` は `ot_detilt` に、時間方向の平滑化と質量の下限を足した案です。
 
@@ -157,6 +159,9 @@ vuv を、各フレームが当たる base / target の時刻で引いたもの�
 - `eps`（既定 0）: 質量に、フレームの平均の密度の `eps` 倍の下限を足してから運びます。
 - `nu`（既定 32768）: 分位関数を引く u の格子の点の数です。全フレームで共通の格子が要るため、`ot_detilt` のように
   折れ点で正確に引けません。点が少ないと密度がならされます。
+
+`ot_detilt_smooth` の既定の引数はアプリの「最適輸送（全帯域）」と同じです。C++ の出力はダンプの `transport_full.npy` にあり、
+Python の出力との差は 1e-9 dB 未満です（2026-12-22 に harigane、hai、fhi–mis で確かめました）。
 
 `ot_detilt_binsmooth` は、`ot_detilt` の出力の dB 包絡を、各ビンで時間方向に平滑化する案です（`ot_detilt_smooth` と
 比べるためのもの）。引数は `ot_detilt` の引数と、`sigma`・`taper` です。窓、区切り、`taper` の意味は

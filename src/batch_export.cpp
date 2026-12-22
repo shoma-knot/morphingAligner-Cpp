@@ -49,6 +49,8 @@ std::string name_tag(const BatchExportSettings& s, const MorphPostOptions& post)
         std::snprintf(buf, sizeof buf, "_ot%03d_%.0f-%.0f", static_cast<int>(std::lround(post.transport_gamma * 100.0)),
                       post.transport_lo_hz, post.transport_hi_hz);
         tag += buf;
+    } else if (post.envelope == EnvelopeMix::TransportFull) {
+        tag += "_otfull";    // 値は固定なので印だけ
     }
     return tag;
 }
@@ -224,9 +226,7 @@ BatchExportResult run_batch_export(const BatchExportRequest& req, BatchExportPro
             j["batch"] = { { "count", s.count },
                            { "sweep", std::move(sweep) },
                            { "fixed", std::move(fixed) },
-                           { "envelope_mix", req.post.envelope == EnvelopeMix::AverageRestore ? "average_restore"
-                                             : req.post.envelope == EnvelopeMix::Transport    ? "transport"
-                                                                                              : "average" },
+                           { "envelope_mix", envelope_mix_name(req.post.envelope) },
                            { "transport_gamma", req.post.transport_gamma },
                            { "transport_range_hz", { req.post.transport_lo_hz, req.post.transport_hi_hz } },
                            { "normalize_peak", s.normalize_peak },

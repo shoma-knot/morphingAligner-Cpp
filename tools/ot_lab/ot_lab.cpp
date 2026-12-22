@@ -7,14 +7,15 @@
 ///     --anchors time なら周波数アンカーを外す（時間アンカーだけで揃える。周波数軸はワープしない）。
 ///       ref.npy / tgt.npy … 揃えた base / target の包絡（sl = 0 / 1 で合成したもの）(n_frames, n_bins)
 ///       avg.npy           … tcmorph の平均（「平均」のときに合成に渡す包絡）
-///       ot.npy            … 現行の OT で補間した包絡（照合の正解）
+///       ot.npy            … 現行の OT（最適輸送（高域のみ））で補間した包絡（照合の正解）
+///       transport_full.npy … 最適輸送（全帯域）で補間した包絡（Python の ot_detilt_smooth と突き合わせる）
 ///       f0.npy / ap.npy   … 合成に渡す F0 と非周期性（sl によらない）
 ///       bands.npy         … 運ぶ帯 (K, 5)。各行は [フレーム, a_ref, b_ref, a_tgt, b_tgt]（bin の単位の実数）
 ///       frame_state.npy   … フレームごとの帯の決まり方 (n_frames,)。0 = 無音、1 = 帯を決められない、
 ///                            2 = 狭すぎて運ぶ帯が無い、3 = 帯を運ぶ
 ///       src_time.npy      … 各フレームが当たる base / target の時刻 [s] (n_frames, 2)
 ///       vuv.npy           … そこでの base / target の有声（1）・無声（0）(n_frames, 2)
-///       ref.wav / tgt.wav / avg.wav / ot.wav … それぞれを合成した音
+///       ref.wav / tgt.wav / avg.wav / ot.wav / transport_full.wav … それぞれを合成した音
 ///       meta.json         … 合成に要る値と、率・γ・範囲・フレーム時刻などの記録
 ///   ot_lab synth <dump のフォルダ> <sp.npy> <出力.wav>
 ///     dump のフォルダの f0 / ap と、sp.npy の包絡（線形パワー、(n_frames, n_bins)）を WORLD で合成する。
@@ -207,6 +208,8 @@ int run_dump(int argc, char** argv) {
     const MorphOutput o_tgt = run(1.0, EnvelopeMix::Average);
     const MorphOutput o_avg = run(rates.sl, EnvelopeMix::Average);
     const MorphOutput o_ot  = run(rates.sl, EnvelopeMix::Transport);
+    // 最適輸送（全帯域）の C++ の出力（tools/ot_lab の ot_detilt_smooth と突き合わせる。2026-12-22）。
+    const MorphOutput o_full = run(rates.sl, EnvelopeMix::TransportFull);
     for (const std::string& w : o_ot.warnings) std::fprintf(stderr, "警告: %s\n", w.c_str());
 
     // 帯（transport_envelopes と同じ引数。morphing_channels の中の呼び出しに合わせる）。
@@ -229,6 +232,7 @@ int run_dump(int argc, char** argv) {
     save_matrix(dir / "tgt.npy", o_tgt.morphed.sp());
     save_matrix(dir / "avg.npy", o_avg.morphed.sp());
     save_matrix(dir / "ot.npy", o_ot.morphed.sp());
+    save_matrix(dir / "transport_full.npy", o_full.morphed.sp());
     save_matrix(dir / "ap.npy", o_avg.morphed.ap());
     const Eigen::VectorXd& f0 = o_avg.morphed.f0();
     check(world_dump::write_npy((dir / "f0.npy").u8string(), { static_cast<std::size_t>(f0.size()) }, f0.data()),
@@ -250,17 +254,9 @@ int run_dump(int argc, char** argv) {
     // 幾何補間して積み上げ、区間の中は線形）と、そこでの有声・無声（元の解析の vuv、いちばん近いフレーム）。
     // モーフ後の vuv は tcmorph が全フレーム有声にする（MATLAB 版の再現）ので、指標の有声の判定にはこちらを使う。
     {
-        const Eigen::Index  na = am.t_ref.size();
-        std::vector<double> ta { 0.0 }, sr { 0.0 }, st { 0.0 };
-        for (Eigen::Index k = 0; k <= na; ++k) {
-            const double tr = k < na ? am.t_ref[k] : tb[tb.size() - 1];
-            const double tt_ = k < na ? am.t_tgt[k] : tt[tt.size() - 1];
-            const double dr = tr - sr.back(), dt = tt_ - st.back();
-            if (!(dr > 0.0 && dt > 0.0)) die("時間アンカーの順序が逆です");
-            ta.push_back(ta.back() + std::exp((1.0 - rc.tx) * std::log(dr) + rc.tx * std::log(dt)));
-            sr.push_back(tr);
-            st.push_back(tt_);
-        }
+        const MatrixXd src_t = morph_source_times(am, tb[tb.size() - 1], tt[tt.size() - 1], frame_s, rc.tx,
+                                                  static_cast<int>(n_frames));
+        if (src_t.rows() != static_cast<Eigen::Index>(n_frames)) die("時間アンカーの順序が逆です");
         const auto vuv_at = [](const MorphChannel& ch, double t) {
             const Eigen::VectorXd& v  = ch.world.source_parameter.vuv;
             const double           fp = ch.frame_period / 1000.0;
@@ -269,14 +265,10 @@ int run_dump(int argc, char** argv) {
         };
         std::vector<double> src(n_frames * 2), vuv(n_frames * 2);
         for (std::size_t j = 0; j < n_frames; ++j) {
-            const double t  = static_cast<double>(j) * frame_s;
-            std::size_t  ii = 0;
-            while (ii + 2 < ta.size() && ta[ii + 1] <= t) ++ii;
-            const double frac = std::clamp((t - ta[ii]) / (ta[ii + 1] - ta[ii]), 0.0, 1.0);
-            src[2 * j]        = sr[ii] + frac * (sr[ii + 1] - sr[ii]);
-            src[2 * j + 1]    = st[ii] + frac * (st[ii + 1] - st[ii]);
-            vuv[2 * j]        = vuv_at(B, src[2 * j]);
-            vuv[2 * j + 1]    = vuv_at(T, src[2 * j + 1]);
+            src[2 * j]     = src_t(static_cast<Eigen::Index>(j), 0);
+            src[2 * j + 1] = src_t(static_cast<Eigen::Index>(j), 1);
+            vuv[2 * j]     = vuv_at(B, src[2 * j]);
+            vuv[2 * j + 1] = vuv_at(T, src[2 * j + 1]);
         }
         check(world_dump::write_npy((dir / "src_time.npy").u8string(), { n_frames, 2 }, src.data()), "npy を書けません");
         check(world_dump::write_npy((dir / "vuv.npy").u8string(), { n_frames, 2 }, vuv.data()), "npy を書けません");
@@ -284,7 +276,7 @@ int run_dump(int argc, char** argv) {
     check(world_dump::write_npy((dir / "bands.npy").u8string(), { n_bands, 5 }, bands.data()), "npy を書けません");
 
     for (const auto& [name, o] : { std::pair { "ref", &o_ref }, std::pair { "tgt", &o_tgt }, std::pair { "avg", &o_avg },
-                                   std::pair { "ot", &o_ot } })
+                                   std::pair { "ot", &o_ot }, std::pair { "transport_full", &o_full } })
         check(write_wav((dir / (std::string { name } + ".wav")).u8string(), o->wave, o->fs), "WAV を書けません");
 
     const MorphChannel&    c  = o_avg.morphed;

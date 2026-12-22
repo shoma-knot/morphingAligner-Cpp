@@ -357,3 +357,278 @@ TransportStats transport_envelopes(MatrixXd& mix, const MatrixXd& ref, const Mat
     st.bands = st.frames > 0 ? band_sum / st.frames : 0.0;
     return st;
 }
+
+// ── 最適輸送（全帯域）──
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// メル周波数（tools/ot_lab の _mel と同じ式）。
+double mel(double f) {
+    return 1127.0 * std::log1p(f / 700.0);
+}
+
+// トレンドの係数を求める重み W（(order+1, n)）と、基底を bin で引いた B（(n, order+1)）。係数 = W * y、
+// トレンド = B * 係数（y は1フレームの dB 包絡）。tools/ot_lab の trend_basis と同じ作り。
+// 範囲 lo_hz〜hi_hz をメル周波数で 0〜1 に写した u の上で、基底 ψ_0 = 1、ψ_k = √2 cos(πku) を使う。係数
+// a_k = ∫ y(u) ψ_k(u) du は、範囲の中の全 bin と範囲の両端を節点にした台形則で求める（両端の値は、両隣の bin
+// から線形補間するので、その比で両隣の bin に重みを配る）。範囲の外の bin は u を 0〜1 に切り詰める。
+struct TrendBasis {
+    MatrixXd W, B;
+};
+
+TrendBasis trend_basis(int n, double hz_per_bin, int order, double lo_hz, double hi_hz) {
+    const int    K    = order + 1;
+    const double m_lo = mel(lo_hz), m_hi = mel(std::min(hi_hz, static_cast<double>(n - 1) * hz_per_bin));
+    std::vector<double> u(static_cast<std::size_t>(n));
+    for (int b = 0; b < n; ++b) u[static_cast<std::size_t>(b)] = (mel(b * hz_per_bin) - m_lo) / (m_hi - m_lo);
+
+    const auto psi = [](double x, int k) { return k == 0 ? 1.0 : std::sqrt(2.0) * std::cos(kPi * k * x); };
+    std::vector<int>    inner;
+    std::vector<double> nodes { 0.0 };
+    for (int b = 0; b < n; ++b)
+        if (u[static_cast<std::size_t>(b)] > 0.0 && u[static_cast<std::size_t>(b)] < 1.0) {
+            inner.push_back(b);
+            nodes.push_back(u[static_cast<std::size_t>(b)]);
+        }
+    nodes.push_back(1.0);
+    const std::size_t   nn = nodes.size();
+    std::vector<double> w(nn);    // 台形則の重み
+    for (std::size_t i = 1; i + 1 < nn; ++i) w[i] = (nodes[i + 1] - nodes[i - 1]) / 2.0;
+    w.front() = (nodes[1] - nodes[0]) / 2.0;
+    w.back()  = (nodes[nn - 1] - nodes[nn - 2]) / 2.0;
+
+    TrendBasis tb { MatrixXd::Zero(K, n), MatrixXd::Zero(n, K) };
+    for (std::size_t m = 0; m < inner.size(); ++m)
+        for (int k = 0; k < K; ++k) tb.W(k, inner[m]) += w[m + 1] * psi(nodes[m + 1], k);
+    for (const auto& [x, wx] : { std::pair { 0.0, w.front() }, std::pair { 1.0, w.back() } }) {
+        // u で x を挟む bin（x 以上の最初の bin の1つ前。両端で切り詰める）。
+        const int    ge = static_cast<int>(std::lower_bound(u.begin(), u.end(), x) - u.begin());
+        const int    i  = std::clamp(ge - 1, 0, n - 2);
+        const double t  = (x - u[static_cast<std::size_t>(i)]) / (u[static_cast<std::size_t>(i) + 1] - u[static_cast<std::size_t>(i)]);
+        for (int k = 0; k < K; ++k) {
+            tb.W(k, i) += (1.0 - t) * wx * psi(x, k);
+            tb.W(k, i + 1) += t * wx * psi(x, k);
+        }
+    }
+    for (int b = 0; b < n; ++b)
+        for (int k = 0; k < K; ++k) tb.B(b, k) = psi(std::clamp(u[static_cast<std::size_t>(b)], 0.0, 1.0), k);
+    return tb;
+}
+
+// 1フレームのトレンド [dB]。
+VectorXd frame_trend_db(const TrendBasis& tb, const double* p, Index n) {
+    VectorXd y(n);
+    for (Index b = 0; b < n; ++b) y[b] = 10.0 * std::log10(std::max(p[b], 1e-300));
+    return tb.B * (tb.W * y);
+}
+
+// 折れ線 (xp, fp) の、昇順に並んだ xs での値（numpy.interp と同じ。xp は広義の昇順。範囲の外は端の値。
+// xp が同じ値で続く所は、x 以下で最後の点の区間を使う）。
+void interp_sorted(const std::vector<double>& xs, const std::vector<double>& xp, const std::vector<double>& fp,
+                   std::vector<double>& out) {
+    const std::size_t N = xp.size();
+    out.resize(xs.size());
+    std::size_t j = 0;
+    for (std::size_t e = 0; e < xs.size(); ++e) {
+        const double x = xs[e];
+        if (x < xp[0]) {
+            out[e] = fp[0];
+            continue;
+        }
+        while (j + 1 < N && xp[j + 1] <= x) ++j;
+        if (j + 1 >= N || xp[j] == x) {
+            out[e] = fp[j];
+            continue;
+        }
+        out[e] = (fp[j + 1] - fp[j]) / (xp[j + 1] - xp[j]) * (x - xp[j]) + fp[j];
+    }
+}
+
+}    // namespace
+
+MatrixXd spectral_trend_db(const MatrixXd& sp, int fs, int order, double lo_hz, double hi_hz) {
+    const Index n = sp.rows();
+    MatrixXd    out(n, sp.cols());
+    if (n < 2 || order < 0 || !(fs > 0)) return MatrixXd::Zero(n, sp.cols());
+    const TrendBasis tb = trend_basis(static_cast<int>(n), fs / (2.0 * static_cast<double>(n)), order, lo_hz, hi_hz);
+    for (Index j = 0; j < sp.cols(); ++j) out.col(j) = frame_trend_db(tb, sp.col(j).data(), n);
+    return out;
+}
+
+MatrixXd morph_source_times(const AnchorMatrices& am, double end_ref, double end_tgt, double frame_s, double tx,
+                            int n_frames) {
+    const Index         na = am.t_ref.size();
+    std::vector<double> ta { 0.0 }, sr { 0.0 }, st { 0.0 };
+    for (Index k = 0; k <= na; ++k) {
+        const double tr = k < na ? am.t_ref[k] : end_ref;
+        const double tt = k < na ? am.t_tgt[k] : end_tgt;
+        const double dr = tr - sr.back(), dt = tt - st.back();
+        if (!(dr > 0.0 && dt > 0.0)) return {};
+        ta.push_back(ta.back() + geo_mix(dr, dt, tx));
+        sr.push_back(tr);
+        st.push_back(tt);
+    }
+    MatrixXd out(n_frames, 2);
+    for (int j = 0; j < n_frames; ++j) {
+        const double t  = static_cast<double>(j) * frame_s;
+        std::size_t  ii = 0;
+        while (ii + 2 < ta.size() && ta[ii + 1] <= t) ++ii;
+        const double frac = std::clamp((t - ta[ii]) / (ta[ii + 1] - ta[ii]), 0.0, 1.0);
+        out(j, 0)         = sr[ii] + frac * (sr[ii + 1] - sr[ii]);
+        out(j, 1)         = st[ii] + frac * (st[ii + 1] - st[ii]);
+    }
+    return out;
+}
+
+FullTransportStats transport_envelopes_full(MatrixXd& mix, const MatrixXd& ref, const MatrixXd& tgt,
+                                            const std::vector<bool>& voiced, double sl, int fs,
+                                            const FullTransportOptions& opt) {
+    FullTransportStats st;
+    const Index        n = mix.rows(), nf = mix.cols();
+    if (ref.rows() != n || tgt.rows() != n || ref.cols() != nf || tgt.cols() != nf || n < 4 || nf == 0) return st;
+    if (!(sl > 0.0 && sl < 1.0) || !(opt.gamma > 0.0) || opt.order < 0 || opt.nu < 2 || !(fs > 0)) return st;
+    if (!voiced.empty() && static_cast<Index>(voiced.size()) != nf) return st;
+
+    // 範囲全体を1つの帯にする（bin の単位。base / target で同じ端）。
+    const double hz_per_bin = fs / (2.0 * static_cast<double>(n));    // tcmorph の中間の軸の目盛り
+    const double a          = std::max(opt.lo_hz / hz_per_bin, 1.0);
+    const double b          = std::min(opt.hi_hz / hz_per_bin, static_cast<double>(n - 1));
+    const int    first      = static_cast<int>(std::floor(a)) + 1;
+    const int    last       = static_cast<int>(std::ceil(b)) - 1;
+    if (!(b > a) || last - first < 1) return st;
+    const TrendBasis tb = trend_basis(static_cast<int>(n), hz_per_bin, opt.order, opt.lo_hz, opt.hi_hz);
+
+    // 運ぶフレーム（無音でない）と、時間方向の平滑化でまたがない区切り（無音と、有声かどうかが変わる所）。
+    const double      top = mix.colwise().sum().maxCoeff();
+    std::vector<bool> active(static_cast<std::size_t>(nf), false);
+    std::vector<int>  seg(static_cast<std::size_t>(nf), 0);
+    int               prev_key = 0;
+    for (Index j = 0; j < nf; ++j) {
+        const double before = mix.col(j).sum();
+        const bool   on     = top > 0.0 && before > 0.0 && !(10.0 * std::log10(before / top) < -kSilenceDb);
+        const int    key    = on ? (voiced.empty() || voiced[static_cast<std::size_t>(j)] ? 1 : 0) : -1;
+        active[static_cast<std::size_t>(j)] = on;
+        if (j > 0) seg[static_cast<std::size_t>(j)] = seg[static_cast<std::size_t>(j) - 1] + (key != prev_key ? 1 : 0);
+        prev_key = key;
+    }
+
+    // 分位関数を引く u の共通の格子（numpy.linspace(0, 1, nu) と同じ）。
+    std::vector<double> us(static_cast<std::size_t>(opt.nu));
+    const double        du = 1.0 / static_cast<double>(opt.nu - 1);
+    for (int i = 0; i < opt.nu; ++i) us[static_cast<std::size_t>(i)] = i * du;
+    us.back() = 1.0;
+
+    // フレームごとのトレンド・局所成分・分位関数（平滑化前）。平滑化には前後 half フレームしか要らないので、
+    // 2 * half + 1 フレームぶんだけを輪のように使い回す（全フレームぶん持つと、10 秒の音声で 1 GB 近くになる）。
+    struct Side {
+        VectorXd            trend, resid;
+        std::vector<double> q;
+        double              log_mass = 0.0;
+    };
+    struct Slot {
+        Index frame = -1;
+        Side  side[2];
+    };
+    const int         half = opt.sigma > 0.0 ? static_cast<int>(std::ceil(3.0 * opt.sigma)) : 0;
+    std::vector<Slot> ring(static_cast<std::size_t>(2 * half + 1));
+    const MatrixXd*   src[2] = { &ref, &tgt };
+    const auto        slot_of = [&](Index k) -> const Slot& {
+        Slot& sl_ = ring[static_cast<std::size_t>(k % static_cast<Index>(ring.size()))];
+        if (sl_.frame == k) return sl_;
+        sl_.frame = k;
+        for (int c = 0; c < 2; ++c) {
+            Side& sd = sl_.side[c];
+            sd.trend = frame_trend_db(tb, src[c]->col(k).data(), n);
+            sd.resid.resize(n);
+            for (Index i = 0; i < n; ++i) sd.resid[i] = (*src[c])(i, k) / std::pow(10.0, sd.trend[i] / 10.0);
+            const BandCdf f = band_cdf(sd.resid.data(), static_cast<int>(n), a, b, opt.gamma);
+            sd.q            = quantiles(f, us);
+            // 質量の合計は出力に効かない（下の両端の補正で打ち消される）が、参照の実装と同じ値を作っておく。
+            sd.log_mass = std::log(std::max(f.total(), 1e-300));
+        }
+        return sl_;
+    };
+
+    const double        s = sl;
+    const double        w = opt.taper ? 4.0 * s * (1.0 - s) : 1.0;    // 平滑化の効き
+    const int           L = last - first + 1;
+    std::vector<double> edges(static_cast<std::size_t>(L) + 1), F, qs(us.size()), qsm[2], out(static_cast<std::size_t>(L));
+    edges[0] = std::max(a, first - 0.5);
+    for (int i = first; i <= last; ++i) edges[static_cast<std::size_t>(i - first) + 1] = std::min(b, i + 0.5);
+    for (auto& v : qsm) v.resize(us.size());
+
+    for (Index j = 0; j < nf; ++j) {
+        if (!active[static_cast<std::size_t>(j)]) continue;
+        const Slot& cur = slot_of(j);    // 先に取る（窓の中の他のフレームで上書きされない位置）
+
+        // 時間方向の平滑化（同じ区切りの中の、運ぶフレームだけ。ガウス窓の重みは和で割る）。
+        std::vector<std::pair<Index, double>> nb;
+        double                                wsum = 0.0;
+        for (Index k = std::max<Index>(0, j - half); k <= std::min<Index>(nf - 1, j + half); ++k) {
+            if (!active[static_cast<std::size_t>(k)] || seg[static_cast<std::size_t>(k)] != seg[static_cast<std::size_t>(j)])
+                continue;
+            const double d  = static_cast<double>(k - j) / (opt.sigma > 0.0 ? opt.sigma : 1.0);
+            const double wk = std::exp(-0.5 * d * d);
+            nb.emplace_back(k, wk);
+            wsum += wk;
+        }
+        double log_mass_sm[2] = { 0.0, 0.0 };
+        for (int c = 0; c < 2; ++c) std::fill(qsm[c].begin(), qsm[c].end(), 0.0);
+        for (const auto& [k, wk] : nb) {
+            const Slot& sk = slot_of(k);
+            for (int c = 0; c < 2; ++c) {
+                const double              wn = wk / wsum;
+                const std::vector<double>& q  = sk.side[c].q;
+                for (std::size_t i = 0; i < q.size(); ++i) qsm[c][i] += wn * q[i];
+                log_mass_sm[c] += wn * sk.side[c].log_mass;
+            }
+        }
+        const Side& R = cur.side[0];
+        const Side& T = cur.side[1];
+
+        // 平滑化前と後を w で混ぜてから、base と target を率で補間する（変位補間）。両端は帯の端に固定する。
+        for (std::size_t i = 0; i < us.size(); ++i) {
+            const double q_r = (1.0 - w) * R.q[i] + w * qsm[0][i];
+            const double q_t = (1.0 - w) * T.q[i] + w * qsm[1][i];
+            qs[i]            = (1.0 - s) * q_r + s * q_t;
+        }
+        qs.front() = a;
+        qs.back()  = b;
+        const double lm_r  = (1.0 - w) * R.log_mass + w * log_mass_sm[0];
+        const double lm_t  = (1.0 - w) * T.log_mass + w * log_mass_sm[1];
+        const double total = std::exp((1.0 - s) * lm_r + s * lm_t);
+
+        // 補間した分布の、各 bin の幅 [i-0.5, i+0.5]（帯の端で切る）に入る質量から、パワーを作り直す。
+        interp_sorted(edges, qs, us, F);
+        int ok = 0;
+        for (int e = 0; e < L; ++e) {
+            const double width = edges[static_cast<std::size_t>(e) + 1] - edges[static_cast<std::size_t>(e)];
+            const double dens  = width > 0.0 ? (F[static_cast<std::size_t>(e) + 1] - F[static_cast<std::size_t>(e)]) / width : 0.0;
+            out[static_cast<std::size_t>(e)] = std::pow(std::max(total * dens, 0.0), 1.0 / opt.gamma);
+            ok += out[static_cast<std::size_t>(e)] > 0.0 ? 1 : 0;
+        }
+        if (ok < 2) continue;    // 運べない（平均のまま）
+
+        // 局所成分は、帯の外では base / target の幾何補間。帯の両端の値もそれに合わせる（dB で直線の補正）。
+        VectorXd res(n);
+        for (Index i = 0; i < n; ++i)
+            res[i] = std::exp((1.0 - s) * std::log(std::max(R.resid[i], 1e-300)) + s * std::log(std::max(T.resid[i], 1e-300)));
+        const double sh_a = out.front() > 0.0 ? 10.0 * std::log10(res[first] / out.front()) : 0.0;
+        const double sh_b = out.back() > 0.0 ? 10.0 * std::log10(res[last] / out.back()) : 0.0;
+        for (int e = 0; e < L; ++e) {
+            const double p = out[static_cast<std::size_t>(e)];
+            if (!(p > 0.0)) continue;
+            const double shift = sh_a + (sh_b - sh_a) * e / std::max(last - first, 1);
+            res[first + e]     = p * std::pow(10.0, shift / 10.0);
+        }
+
+        // トレンド（dB の線形補間）を掛け戻し、フレームのパワーの和を平均のままにする。
+        const double before = mix.col(j).sum();
+        for (Index i = 0; i < n; ++i) mix(i, j) = res[i] * std::pow(10.0, ((1.0 - s) * R.trend[i] + s * T.trend[i]) / 10.0);
+        mix.col(j) *= before / mix.col(j).sum();
+        ++st.frames;
+    }
+    return st;
+}

@@ -94,7 +94,7 @@ int run_export_command(const LaunchOptions& opts, std::FILE* out, std::FILE* log
     if (req.anchors.empty()) say(log, "注意: アンカーがありません（始点と終点だけで対応づけます）");
     // OT は sl（スペクトルの率）が 0 と 1 の間のときだけ効く。sl を 0 か 1 に固定すると、ファイル名に OT の印が
     // 付くのに中身は平均と同じになるので知らせる。
-    if (e.post.envelope == EnvelopeMix::Transport) {
+    if (e.post.envelope == EnvelopeMix::Transport || e.post.envelope == EnvelopeMix::TransportFull) {
         for (int i = 0; i < kMorphAxisCount; ++i) {
             if (std::string { kMorphAxes[i].key } != "sl" || s.sweep[i]) continue;
             const double sl = s.fixed.*kMorphAxes[i].rate;

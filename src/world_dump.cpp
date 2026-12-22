@@ -1,5 +1,6 @@
 #include "world_dump.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
@@ -10,19 +11,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include "envelope_transport.hpp"    // FullTransportOptions
+
 namespace world_dump {
 
 namespace {
 
 namespace fs = std::filesystem;
 
-const char* envelope_name(EnvelopeMix e) {
-    switch (e) {
-        case EnvelopeMix::AverageRestore: return "average_restore";
-        case EnvelopeMix::Transport: return "transport";
-        default: return "average";
-    }
-}
 
 
 // float64 の npy（版 1.0）を書く（内部用。パスは fs::path）。shape は C 連続での形。data は shape の要素数ぶん並んだ値。
@@ -114,10 +110,15 @@ Status write(const std::string& wav_path, const MorphOutput& o, double gain) {
         j["y_length"]        = o.wave.size();    // 合成した波形のサンプル数
         j["temporal_positions"] = std::vector<double>(tp.data(), tp.data() + tp.size());
         j["rates"]           = rates;
-        j["envelope_mix"]    = envelope_name(o.post.envelope);
+        j["envelope_mix"]    = envelope_mix_name(o.post.envelope);
         if (o.post.envelope == EnvelopeMix::Transport) {
             j["transport_gamma"]    = o.post.transport_gamma;
             j["transport_range_hz"] = { o.post.transport_lo_hz, o.post.transport_hi_hz };
+        } else if (o.post.envelope == EnvelopeMix::TransportFull) {
+            const FullTransportOptions f;    // 値は固定（既定値）
+            j["transport_gamma"]    = f.gamma;
+            j["transport_range_hz"] = { f.lo_hz, std::min(f.hi_hz, c.fs / 2.0) };
+            j["transport_full"]     = { { "order", f.order }, { "sigma", f.sigma }, { "taper", f.taper }, { "nu", f.nu } };
         }
         j["gain"] = gain;    // WAV の波形に掛けた倍率（パラメータには掛かっていない）
 
