@@ -115,17 +115,57 @@ vuv を、各フレームが当たる base / target の時刻で引いたもの�
 - dB での平均はメルケプストラムの空間でちょうど base と target を結ぶ線分の上にあるので、`between` は定義から 1 に
   なります。変位補間は線分の上を通らないので 1 を超えるのがふつうです。平均との順位づけには使わず、外れを見張る
   しきい値として使います。
-- フォルマントは包絡のパワーを 0〜5500 Hz に引き直してプリエンファシスを掛け、LPC（10 次）の根から求めます。
+- フォルマントは包絡のパワーを 0〜5500 Hz の等間隔に再標本化してプリエンファシスを掛け、LPC（10 次）の根から求めます。
   帯域幅が 1200 Hz を超える根は除きます。harigane の base / target では、Praat（Burg 法）の値との差の中央値が
   0.2 Bark 以下でした（F1 / F2）。
 - MFA の尤度は言語情報だけでなく声質やなめらかさにも左右され、平均が元の base / target より高く出ることがあります。
   絶対値より `mfa_rel` を見ます。同じ WAV でも実行ごとに 0.3 程度ぶれるので、それより小さな差は比べられません。
   MFA の起動に 20〜30 秒かかります。
 
+ノイズ感を見る指標は次のとおりです。平滑化なしの `ot_detilt` がノイジーに聞こえたので足しました。どれも `--range` に
+よらず、決まった帯域で測ります。
+
+| 指標 | 意味 |
+|---|---|
+| `frame_diff_ratio` | `frame_diff_db` の、基準（`frame_diff_ref_db`）に対する比。大きいとちらつき、小さいとならしすぎ |
+| `hi_noise_rel_db` | 4 kHz 以上の非周期成分のパワー（包絡 × ap²。WORLD の合成で雑音になる分）の、フレーム全体のパワーに対する割合 [dB] の、base / target の値を率で補間した値からの増分。有声のフレームの平均 |
+| `hi_flicker_ratio` | 4〜8 kHz の dB 包絡のフレーム間の差の、補間した値に対する比 |
+| `jag_ratio` | 包絡の細かい凹凸（50〜8000 Hz の dB 包絡をメル周波数の等間隔 256 点に再標本化した DCT の、25 次以上の RMS）の、補間した値に対する比 |
+| `cpps_rel` | WAV の CPPS（声の雑音っぽさの標準的な指標。低いほど雑音っぽい）の、base / target の値を率で補間した値との差 [dB]。parselmouth で測る |
+
+`cpps_rel` は WAV を作ったとき（`--synth` か `--mfa`）だけ測ります。CPPS も MFA の尤度と同じく、なめらかな包絡ほど
+高く出ます。
+
+表の見出しには指標の良い向きの印を付けます。↑ は高いほど良い、↓ は低いほど良い、→1 は 1 に近いほど良い指標です
+（`otlab/metrics.py` の `DIRECTIONS`）。`run.py` と `otlab/experiment.py` は言語情報の表と、包絡の形とノイズ感の表の
+2つを出します。
+
 `ot_full` は周波数アンカーの帯を使わず、指定した範囲（既定は 50 Hz〜ナイキスト周波数）を1つの帯として運ぶ案です。
 `--anchors time` で書き出したダンプに当てると、周波数アンカーを使わないモーフィングになります。
 
-1回ごとの実験のスクリプトは `experiments/` に置きます（例: `experiments/fullband_ot.py`）。
+`ot_detilt` は、包絡の大まかな形（傾き）を base / target で別々に引いてから、残りを `ot_full` と同じく1つの帯として
+運ぶ案です。傾きは dB で線形に補間して戻します。傾きは dB の包絡を `lo_hz`〜`hi_hz` のメル周波数の軸の上の
+余弦級数で 0〜`order` 次（既定 2）まで近似したものです。係数は全 bin を使った積分（台形則）で求めます。引数は `gamma`・`order`・`lo_hz`・`hi_hz` です。
+
+`ot_detilt_smooth` は `ot_detilt` に、時間方向の平滑化と質量の下限を足した案です。
+
+- `sigma`（既定 1）: base / target の分位関数を、時間方向にガウス窓（標準偏差 `sigma` フレーム）で平均してから
+  補間します。無音のフレームと、有声かどうかが変わる所はまたぎません。0 なら平滑化しません。
+- `taper`（既定 1）: 平滑化の効きを率 s に合わせて w(s) = 4s(1−s) で弱めます。率 0 と 1 では平滑化が効かず、
+  base / target に戻ります。率 0.5 では `taper=0` と同じ結果です。`taper=0` にすると、どの率でも平滑化したものを
+  使います（最初の版。率 0 と 1 でも base / target からずれます）。
+- `eps`（既定 0）: 質量に、フレームの平均の密度の `eps` 倍の下限を足してから運びます。
+- `nu`（既定 32768）: 分位関数を引く u の格子の点の数です。全フレームで共通の格子が要るため、`ot_detilt` のように
+  折れ点で正確に引けません。点が少ないと密度がならされます。
+
+`ot_detilt_binsmooth` は、`ot_detilt` の出力の dB 包絡を、各ビンで時間方向に平滑化する案です（`ot_detilt_smooth` と
+比べるためのもの）。引数は `ot_detilt` の引数と、`sigma`・`taper` です。窓、区切り、`taper` の意味は
+`ot_detilt_smooth` と同じです。各フレームのパワーの和は平滑化する前にそろえます。
+
+1回ごとの実験のスクリプトは `experiments/` に置きます（例: `experiments/fullband_ot.py`）。周波数アンカーのあり・なしの
+ダンプで案を比べて表と図を出す部分は `otlab/experiment.py` にまとめてあり、`experiments/detilt_ot.py` と
+`experiments/smooth_ot.py` は、比べる案の一覧を渡すだけです。`experiment.run` の `rate` を変えると、その率で書き出した
+ダンプ（`<名前>_r025` と `<名前>_r025_timeonly` など）で比べます（例: `experiments/taper_ot.py`、`experiments/binsmooth_ot.py`）。
 
 ## 4. フレームを図で見る
 
@@ -141,6 +181,8 @@ vuv を、各フレームが当たる base / target の時刻で引いたもの�
 ```sh
 .env/bin/python tools/ot_lab/animate_transport.py .eval/ot_lab/harigane_r050_timeonly --variant ot_full:gamma=0.3
 .env/bin/python tools/ot_lab/animate_transport.py .eval/ot_lab/harigane_r050_timeonly --sweep time
+.env/bin/python tools/ot_lab/animate_transport.py .eval/ot_lab/harigane_r050_timeonly --sweep spectrogram \
+    --variant ot_detilt:gamma=0.3,order=2 --compare ot_detilt_smooth:gamma=0.3,order=2,sigma=1
 ```
 
 `--sweep rate`（既定）は1つのフレームで率を 0 → 1 → 0 と動かし、3段の図を描きます。
@@ -155,5 +197,16 @@ vuv を、各フレームが当たる base / target の時刻で引いたもの�
 
 `--sweep time` は、率を固定してフレームを頭から順に送ります。上段に dB の包絡、下段に案のスペクトログラムと
 今の時刻を描きます。時間方向のちらつきを見るのに使います。
+
+`--sweep spectrogram` は、発話全体のスペクトログラムで率を 0 → 1 → 0 と動かします。`--compare` で案を足すと
+縦に並べて比べられます。
+
+- 左の列: 平均（dB の線形補間）と、各案のスペクトログラム
+- 右の列: 各案 − 平均 [dB]。案が平均よりパワーを足した所が赤、減らした所が青です。色の範囲は `--diff-range`
+  （既定 ±10 dB）で変えられます
+- 案が2つのときは、右上に「案2 − 案1」も描きます
+
+動くのはスペクトルの率だけで、時間の率と時間の軸（揃えた格子）はダンプのままです。率ごとに
+発話全体を計算するので、`ot_detilt_smooth` を含めると1本に1分ほどかかります。
 
 出力は既定で `<ダンプ>/anim/` に GIF で書きます。`--out` の拡張子を `.mp4` にすると MP4 になります（ffmpeg が要ります）。

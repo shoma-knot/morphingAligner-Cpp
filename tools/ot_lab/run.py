@@ -1,4 +1,4 @@
-"""案を dump ごとに走らせ、指標を表と CSV に出す。--synth なら WAV も作り、--mfa なら MFA の尤度も測る。
+"""案を dump ごとに走らせ、指標を表と CSV に出す。--synth なら WAV も作って CPPS も測り、--mfa なら MFA の尤度も測る。
 
 使い方:
   .env/bin/python tools/ot_lab/run.py <dump のフォルダ> [...] [--variants avg,ot,ot:gamma=0.5]
@@ -26,9 +26,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from otlab import dump as dmp    # noqa: E402
 from otlab import metrics, variants    # noqa: E402
 
-COLUMNS = ["contrast", "centroid_dev_hz", "frame_diff_db", "between", "out_of_lens", "f1_err_bark", "f2_err_bark",
-           "f2_jump_ratio", "mfa_ll", "mfa_rel"]
-SHORT = {"centroid_dev_hz": "centroid_hz", "frame_diff_db": "frame_diff"}
+# 表の列。見出しには良い向きの印（↑ / ↓ / →1。metrics.DIRECTIONS）を付ける。cpps_rel は WAV を作ったとき、
+# mfa_rel は --mfa のときだけ値が入る。
+LING = ["between", "out_of_lens", "f1_err_bark", "f2_err_bark", "f2_jump_ratio", "mfa_rel"]
+FORM_NOISE = ["centroid_dev_hz", "contrast", "frame_diff_ratio", "hi_noise_rel_db", "hi_flicker_ratio", "jag_ratio",
+              "cpps_rel"]
+
+
+def print_table(title: str, results: list[tuple[str, dict]], cols: list[str]) -> None:
+    print(f"  {title}")
+    print(f"  {'案':<26}" + "".join(f"{metrics.header(c):>17}" for c in cols))
+    for spec, m in results:
+        print(f"  {spec:<26}" + "".join(f"{m.get(c, float("nan")):>17.3f}" for c in cols))
 
 
 def safe_name(spec: str) -> str:
@@ -69,28 +78,37 @@ def main() -> int:
         results, wavs = [], {}
         for spec in specs:
             sp = variants.run(d, spec)
-            m = metrics.evaluate(ref, sp, lo, hi)
+            m = metrics.evaluate(ref, sp, lo, hi, ap=d.ap)
             results.append((spec, m))
             if args.synth or args.mfa:
                 wavs[spec] = d.synth(sp, d.dir / "variants" / f"{safe_name(spec)}.wav")
+        if wavs:
+            # CPPS は base / target（案 ref / tgt）の値を率で補間した値との差で見る。
+            from otlab import voice
+            for anchor in ("ref", "tgt"):
+                if anchor not in wavs:
+                    wavs[anchor] = d.synth(variants.run(d, anchor), d.dir / "variants" / f"{anchor}.wav")
+            cp = {k: voice.cpps(w) for k, w in wavs.items()}
+            want_cpps = (1 - d.sl) * cp["ref"] + d.sl * cp["tgt"]
+            for spec, m in results:
+                m["cpps"] = cp[spec]
+                m["cpps_rel"] = cp[spec] - want_cpps
         if args.mfa:
             text = args.transcript or d.transcript()
             if not text:
                 raise SystemExit(f"{d.name}: 書き起こしがありません（--transcript で渡してください）")
             print(f"  MFA で整列中（書き起こし「{text}」）...", flush=True)
             from otlab import mfa
-            for anchor in ("ref", "tgt"):
-                if anchor not in wavs:
-                    wavs[anchor] = d.synth(variants.run(d, anchor), d.dir / "variants" / f"{anchor}.wav")
             scores = mfa.score(wavs, text)
             want = (1 - d.sl) * scores["ref"]["mfa_ll"] + d.sl * scores["tgt"]["mfa_ll"]
             for spec, m in results:
                 m.update(scores[spec])
                 m["mfa_rel"] = m["mfa_ll"] - want
 
-        print(f"  {'案':<22}" + "".join(f"{SHORT.get(c, c):>14}" for c in COLUMNS))
+        print_table("言語情報", results, LING)
+        rng = f"{lo:g}〜{hi:g} Hz" if args.range else "dump の OT の範囲"
+        print_table(f"包絡の形（{rng}）とノイズ感", results, FORM_NOISE)
         for spec, m in results:
-            print(f"  {spec:<22}" + "".join(f"{m.get(c, float('nan')):>14.3f}" for c in COLUMNS))
             rows.append({"dump": d.name, "ref": ref.name, "variant": spec, **m})
         if wavs:
             print(f"  WAV: {d.dir / 'variants'}")

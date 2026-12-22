@@ -26,6 +26,22 @@
   フレームだけで測る（ダンプの vuv）。母音の音色が中間にあるかを見る。
 - f2_jump_ratio: 隣り合う有声フレームの F2 の変化 [Bark] の平均の、補間した値の軌跡のそれに対する比。
   1 より大きいほど、F2 がフレームごとに飛んでいる（ちらつき）。
+
+ノイズ感を見る指標（2026-12-14 に追加。平滑化なしの ot_detilt がノイジーに聞こえたため。範囲の指定によらない）:
+- frame_diff_ratio: frame_diff_db の、frame_diff_ref_db に対する比（→1。大きいとちらつき、小さいとならしすぎ）。
+- hi_noise_rel_db: 4 kHz 以上の非周期成分のパワー（包絡 × ap²。WORLD の合成で雑音になる分）の、フレーム全体の
+  パワーに対する割合 [dB] の、補間した値からの増分（有声のフレームの平均）。OT が ap の大きい高域へエネルギーを
+  運ぶと増える。ap は、その包絡を合成するときに使うもの（evaluate の ap。既定は基準のダンプのもの）。
+- hi_flicker_ratio: 4〜8 kHz の dB 包絡のフレーム間の差の、補間した値に対する比（→1）。高域でフレームごとに形が
+  揺れると、ざらついた雑音に聞こえやすい。
+- jag_ratio: 包絡の細かい凹凸の、補間した値に対する比（↓）。50〜8000 Hz の dB 包絡をメル周波数の等間隔 256 点に
+  再標本化して DCT（正規直交）し、25 次以上の係数の RMS を有声のフレームで平均したもの。OT が作る細く深い谷や
+  鋭い縁を捉える。
+- cpps_rel（WAV から。voice.py）: CPPS（平滑化したケプストラムのピークの高さ。声の雑音っぽさの標準的な指標）の、
+  補間した値からの差 [dB]（↑）。なめらかな包絡ほど高く出る（平均は両端より高い）ので、両端との差で見る。
+
+各指標の良い向きは DIRECTIONS（"↑" 高いほど良い、"↓" 低いほど良い、"→1" 1 に近いほど良い）。表の見出しは
+header() で作る。
 """
 
 from __future__ import annotations
@@ -39,6 +55,26 @@ from scipy.linalg import solve_toeplitz
 from .dump import SILENT, Dump
 
 MIN_PERIOD_HZ = 300.0
+
+# 指標の良い向き（表の見出しに付ける）。"↑" 高いほど良い、"↓" 低いほど良い、"→1" 1 に近いほど良い。
+DIRECTIONS = {
+    "contrast": "→1", "centroid_dev_hz": "↓", "frame_diff_ratio": "→1",
+    "between": "↓", "out_of_lens": "↓", "f1_err_bark": "↓", "f2_err_bark": "↓", "f2_jump_ratio": "→1",
+    "mfa_ll": "↑", "mfa_rel": "↑",
+    "hi_noise_rel_db": "↓", "hi_flicker_ratio": "→1", "jag_ratio": "↓", "cpps_rel": "↑",
+}
+# 表の見出しの短い名前（列の幅に収める）。
+SHORT = {"centroid_dev_hz": "centroid_hz", "frame_diff_db": "frame_diff", "frame_diff_ratio": "fdiff_ratio",
+         "hi_noise_rel_db": "hi_noise", "hi_flicker_ratio": "hi_flicker"}
+
+
+def header(col: str) -> str:
+    """表の見出し（短い名前＋良い向きの印）。"""
+    return SHORT.get(col, col) + DIRECTIONS.get(col, "")
+
+HI_NOISE_HZ = 4000.0                     # これより上の非周期成分を「高域の雑音」とする
+HI_FLICKER_HZ = (4000.0, 8000.0)         # 高域のちらつきを測る帯域
+JAG_HZ, JAG_POINTS, JAG_FROM = (50.0, 8000.0), 256, 25    # 細かい凹凸: 帯域、メル周波数の点の数、何次から
 
 
 def _db(x: np.ndarray) -> np.ndarray:
@@ -103,7 +139,7 @@ def _imel(m):
 
 
 def mel_cepstrum(d: Dump, sp: np.ndarray) -> np.ndarray:
-    """(n_frames, MCEP_ORDER) のメルケプストラム（dB の包絡をメル周波数の等間隔に引き直し、DCT-II（正規直交）の
+    """(n_frames, MCEP_ORDER) のメルケプストラム（dB の包絡をメル周波数の等間隔に再標本化し、DCT-II（正規直交）の
     係数 1〜24。c0（全体の大きさ）は除く）。係数の差の2乗和の平方根を点の数の平方根で割ると、平滑化した dB の
     差の RMS になる。"""
     hi = min(MCEP_HI_HZ, d.freqs()[-1])
@@ -145,7 +181,7 @@ def bark(f):
 
 
 def formants(d: Dump, sp: np.ndarray, n: int = 3) -> np.ndarray:
-    """(n_frames, n) の F1〜Fn [Hz]（見つからなければ NaN）。包絡のパワーを 0〜LPC_FMAX_HZ の等間隔に引き直し、
+    """(n_frames, n) の F1〜Fn [Hz]（見つからなければ NaN）。包絡のパワーを 0〜LPC_FMAX_HZ の等間隔に再標本化し、
     プリエンファシスを掛けて、逆フーリエ変換した自己相関から LPC を解き、根の角度をフォルマントにする。"""
     f = d.freqs()
     fu = np.linspace(0.0, LPC_FMAX_HZ, LPC_POINTS + 1)
@@ -192,7 +228,52 @@ def formant_trajectory(d: Dump, sp: np.ndarray, frames: np.ndarray) -> dict[str,
     return out
 
 
-def evaluate(d: Dump, sp: np.ndarray, lo_hz: float | None = None, hi_hz: float | None = None) -> dict[str, float]:
+# ── ノイズ感 ──
+def ap_on_envelope_grid(d: Dump, ap: np.ndarray) -> np.ndarray:
+    """ap（WORLD の格子。bin b が b * fs / fft_size Hz）を、包絡の格子（d.freqs()）に再標本化する。"""
+    f_world = np.arange(ap.shape[1]) * d.meta["fs"] / d.meta["fft_size"]
+    return np.stack([np.interp(d.freqs(), f_world, row) for row in ap])
+
+
+def hi_noise_db(d: Dump, sp: np.ndarray, ap: np.ndarray, frames: np.ndarray) -> np.ndarray:
+    """フレームごとの、HI_NOISE_HZ 以上の非周期成分のパワー（sp × ap²）の、全体のパワーに対する割合 [dB]。"""
+    a2 = ap_on_envelope_grid(d, ap[frames]) ** 2
+    hi = d.freqs() >= HI_NOISE_HZ
+    x = sp[frames]
+    return _db((x * a2)[:, hi].sum(axis=1)) - _db(x.sum(axis=1))
+
+
+def jaggedness(d: Dump, sp: np.ndarray, frames: np.ndarray) -> np.ndarray:
+    """フレームごとの、包絡の細かい凹凸 [dB]（メル周波数の dB 包絡の DCT の JAG_FROM 次以上の RMS）。"""
+    lo, hi = JAG_HZ[0], min(JAG_HZ[1], d.freqs()[-1])
+    grid = _imel(np.linspace(_mel(lo), _mel(hi), JAG_POINTS))
+    y = np.stack([np.interp(grid, d.freqs(), row) for row in _db(sp[frames])])
+    c = dct(y, type=2, norm="ortho", axis=1)
+    return np.sqrt((c[:, JAG_FROM:] ** 2).sum(axis=1) / JAG_POINTS)
+
+
+def noise_metrics(d: Dump, sp: np.ndarray, ap: np.ndarray | None, voiced: np.ndarray,
+                  frames: np.ndarray) -> dict[str, float]:
+    s = d.sl
+    out: dict[str, float] = {}
+    if len(voiced):
+        ap_m = d.ap if ap is None else ap
+        want = (1 - s) * hi_noise_db(d, d.ref, d.ap, voiced) + s * hi_noise_db(d, d.tgt, d.ap, voiced)
+        out["hi_noise_rel_db"] = float((hi_noise_db(d, sp, ap_m, voiced) - want).mean())
+        j_ref = (1 - s) * jaggedness(d, d.ref, voiced).mean() + s * jaggedness(d, d.tgt, voiced).mean()
+        out["jag_ratio"] = float(jaggedness(d, sp, voiced).mean() / j_ref)
+    first, last = _range_bins(d, *HI_FLICKER_HZ)
+    band = slice(first, last + 1)
+    fd = _frame_diff(_db(sp[:, band]), frames)
+    fd_ref = (1 - s) * _frame_diff(_db(d.ref[:, band]), frames) + s * _frame_diff(_db(d.tgt[:, band]), frames)
+    out["hi_flicker_ratio"] = fd / fd_ref
+    return out
+
+
+def evaluate(d: Dump, sp: np.ndarray, lo_hz: float | None = None, hi_hz: float | None = None,
+             ap: np.ndarray | None = None) -> dict[str, float]:
+    """d は基準のダンプ（base / target・有声の判定・無音のフレームをここから取る）、sp は測る包絡。ap は sp を合成する
+    ときに使う非周期性（既定は d.ap。周波数アンカーのあるダンプの案を、外したダンプを基準に測るときに渡す）。"""
     lo, hi = d.range_hz
     lo = lo if lo_hz is None else lo_hz
     hi = hi if hi_hz is None else hi_hz
@@ -219,6 +300,7 @@ def evaluate(d: Dump, sp: np.ndarray, lo_hz: float | None = None, hi_hz: float |
     out["frame_diff_db"] = _frame_diff(_db(sp[:, band]), frames)
     out["frame_diff_ref_db"] = (1 - s) * _frame_diff(_db(d.ref[:, band]), frames) + s * _frame_diff(
         _db(d.tgt[:, band]), frames)
+    out["frame_diff_ratio"] = out["frame_diff_db"] / out["frame_diff_ref_db"]
 
     diff = _db(cut(sp)) - _db(cut(d.avg))
     out["change_db"] = float(np.sqrt((diff ** 2).mean()))
@@ -227,4 +309,5 @@ def evaluate(d: Dump, sp: np.ndarray, lo_hz: float | None = None, hi_hz: float |
     voiced = np.flatnonzero((d.state != SILENT) & d.voiced())
     if len(voiced) >= 2:
         out.update(formant_trajectory(d, sp, voiced))
+    out.update(noise_metrics(d, sp, ap, voiced, frames))
     return out
