@@ -53,9 +53,17 @@ enum class EnvelopeMix {
     // 範囲（MorphPostOptions::transport_lo_hz〜hi_hz）の中だけ、平均の代わりに、揃えた base/target の
     // 間で質量を運んで補間する（envelope_transport.hpp）。範囲の外は平均のまま。周波数アンカーの構造ごとの
     // 帯の中だけで運ぶ。ずれた山は、平らな2つの山ではなく中間の位置の1つの山になる（揃えた後も山の数や
-    // 形がまったく違うフレームでは、平均より良くはならない）。
+    // 形がまったく違うフレームでは、平均より良くはならない）。UI の名前は「最適輸送（高域のみ）」。
     Transport,
+    // 全帯域を OT で補間する（transport_envelopes_full。UI の名前は「最適輸送（全帯域）」、2026-12-22）。
+    // 包絡の大まかな形（トレンド）を除いた残りを、Harvest の F0 の下限〜ナイキスト周波数の全体で運び、
+    // フレームごとのちらつきを時間方向の平滑化で抑える。周波数アンカーは使わない。引数は固定
+    // （FullTransportOptions の既定値。transport_gamma と範囲は使わない）。
+    TransportFull,
 };
+
+// 記録（書き出しの JSON など）に残す包絡の混ぜ方の名前（average / average_restore / transport / transport_full）。
+const char* envelope_mix_name(EnvelopeMix e);
 
 // tcmorph の出力を WORLD で合成する前に掛ける仕上げの処理（試作）。
 struct MorphPostOptions {

@@ -12,7 +12,9 @@
 ///                            率・包絡の混ぜ方・正規化の倍率の記録
 /// npy は float64（'<f8'）の C 連続で、向きは pyworld や tcmorph の mat2json.py と同じ。
 
+#include <cstddef>
 #include <string>
+#include <vector>
 
 #include "morphing.hpp"    // MorphOutput
 #include "result.hpp"
@@ -33,6 +35,11 @@ inline constexpr const char* kNotice =
 // wav_path と同じ場所に、拡張子を除いた名前で f0 / sp / ap の npy と記録の JSON を書く。
 // o は wav_path に書いた波形を合成した結果。gain は波形に掛けた倍率（正規化しなければ 1）。
 Status write(const std::string& wav_path, const MorphOutput& o, double gain = 1.0);
+
+// float64 の npy（版 1.0、C 連続）を path（UTF-8）に書く。shape は形、data は shape の要素数ぶん並んだ値。
+// Eigen の MatrixXd(n_bins, n_frames) は列優先なので、そのまま渡せば (n_frames, n_bins) になる。
+// 実験用のツール（tools/ot_lab）も使う。
+Status write_npy(const std::string& path, const std::vector<std::size_t>& shape, const double* data);
 
 // wav_path から、書き出すファイルの名前の共通部分（フォルダと拡張子を除いたもの）を返す。
 // 例: "out/morph_r050.wav" → "morph_r050"。

@@ -152,7 +152,8 @@ std::string apply_option(LaunchOptions& o, bool fixed_set[], const std::string& 
         const std::string v = ascii_lower(value);
         if (v == "average") b.post.envelope = EnvelopeMix::Average;
         else if (v == "ot") b.post.envelope = EnvelopeMix::Transport;
-        else return "--envelope-mix は average か ot で指定してください: " + value;
+        else if (v == "ot_full") b.post.envelope = EnvelopeMix::TransportFull;
+        else return "--envelope-mix は average、ot、ot_full のどれかで指定してください: " + value;
     } else if (name == "--ot-gamma") {
         double& v = b.post.transport_gamma;
         if (!parse_double(value, v) || v < MorphPostOptions::kGammaMin || v > MorphPostOptions::kGammaMax)
@@ -441,14 +442,17 @@ std::string launch_usage(LaunchCommand command) {
       "  --swap                 base と target を入れ替えて書き出す（率 0 が元の target になる。--fixed の率も\n"
       "                         入れ替えた向きで読む。入力のセッションは変えない）\n"
       "  --overwrite            同じ名前のファイルがあれば上書きする（付けなければ、あるときは中止する）\n"
-      "  --envelope-mix <方式>  包絡の混ぜ方。average は平均のまま、ot は範囲の中だけ OT で補間する\n"
-      "                         （GUI の「OT で補間」。1本ごとの合成に 2〜3 倍の時間がかかる。既定: average）\n"
+      "  --envelope-mix <方式>  包絡の混ぜ方。average は平均のまま、ot は範囲の中だけ OT で補間する（GUI の\n"
+      "                         「最適輸送（高域のみ）」）、ot_full は全帯域を OT で補間する（GUI の「最適輸送\n"
+      "                         （全帯域）」。値は固定）。OT は平均より合成に時間がかかる（論理 CPU が少ないほど\n"
+      "                         遅く、最大で 2〜3 倍）。既定: average\n"
       "  --ot-gamma <γ>         OT の質量 = パワー^γ（0.05〜1。既定: 0.3）\n"
       "  --ot-range <下限-上限> OT で補間する範囲 [Hz]（300〜24000。既定: 5000-12000）\n"
       "  -h, --help             この説明を表示して終了する\n"
       "\n"
       "ファイル名は <接頭辞>_r050.wav（軸を選んだときは <接頭辞>_fo_r050.wav、OT のときは\n"
-      "<接頭辞>_ot030_5000-12000_r050.wav）。--ot-gamma と --ot-range は --envelope-mix ot と一緒に使う。\n";
+      "<接頭辞>_ot030_5000-12000_r050.wav、全帯域の OT のときは <接頭辞>_otfull_r050.wav）。\n"
+      "--ot-gamma と --ot-range は --envelope-mix ot と一緒に使う。\n";
     static const char* kExitCodes =
       "\n"
       "作ったファイルの一覧は標準出力に、経過は標準エラーに出す。\n"

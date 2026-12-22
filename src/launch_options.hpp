@@ -13,7 +13,7 @@
 ///                                   [--overwrite]
 ///   morphingAlignerCpp export       <セッション> --count <本数> --out <フォルダ> [--prefix <接頭辞>]
 ///                                   [--sweep <軸,...>] [--fixed <軸=率,...>] [--no-manifest] [--overwrite]
-///                                   [--envelope-mix <average|ot>] [--ot-gamma <γ>] [--ot-range <下限>-<上限>]
+///                                   [--envelope-mix <average|ot|ot_full>] [--ot-gamma <γ>] [--ot-range <下限>-<上限>]
 ///   morphingAlignerCpp --help | --version
 ///
 /// gui は起動時に音声・セッションを読み込んで GUI を開く。ほかの3つはウィンドウを開かずに動き、

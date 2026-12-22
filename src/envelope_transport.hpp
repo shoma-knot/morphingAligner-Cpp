@@ -49,13 +49,91 @@ struct TransportStats {
     int    skipped = 0;      // 周波数アンカーの逆転などで帯を決められず、平均のままにしたフレーム数
 };
 
+// 1フレームで運ぶ1つの帯（bin の単位の実数）。base 側 [a_ref, b_ref] と target 側 [a_tgt, b_tgt] が対応する。
+struct TransportBand {
+    double a_ref = 0.0, b_ref = 0.0, a_tgt = 0.0, b_tgt = 0.0;
+};
+
+// 1フレームの帯の決まり方。
+enum class FrameBandsState {
+    Silent,     // 無音に近い（最大のフレームより 40 dB 以上小さい）。運ばない
+    Skipped,    // 周波数アンカーの逆転などで帯を決められない。運ばない（TransportStats::skipped に数える）
+    NoBand,     // 帯を決めたが、どれも狭すぎて運ぶ帯が無い。運ばない
+    Bands,      // bands の帯を運ぶ
+};
+
+struct FrameBands {
+    FrameBandsState            state = FrameBandsState::Silent;
+    std::vector<TransportBand> bands;
+};
+
+// transport_envelopes が各フレームで運ぶ帯を決める（引数は transport_envelopes と同じ。gamma は使わない）。
+// mix は無音のフレームを見分けるためだけに読む。入力の形が合わない、時間アンカーの順序が逆、などで
+// 何も運べないときは空を返す。実験用のツール（tools/ot_lab）が、帯を書き出すために使う。
+std::vector<FrameBands> plan_transport_bands(const Eigen::MatrixXd& mix, const Eigen::MatrixXd& ref,
+                                             const Eigen::MatrixXd& tgt, const AnchorMatrices& am, double end_ref,
+                                             double end_tgt, double frame_s, const MorphRates& rate, int fs,
+                                             double lo_hz, double hi_hz);
+
 // 包絡を OT で混ぜる（MorphPostOptions の OT で補間の中身）。mix は tcmorph が混ぜた包絡で、これを
 // 書き換える。ref / tgt は同じ格子に揃えた base / target の包絡（sl = 0 / 1 で合成したもの）。
 // am はモーフィングに使ったアンカー、end_ref / end_tgt は base / target の最終フレーム時刻 [s]、
 // frame_s はフレーム周期 [s]（いずれも tcmorph がモーフ後の時間軸を作るのに使う値）。
 // 各フレームのパワーの和は mix のまま（聴き比べが音量に引きずられないように）。
 // lo_hz〜hi_hz は運ぶ範囲（hi_hz はナイキスト周波数で切り詰める）。範囲の外は形を変えない（フレームの
-// パワーを戻すための一律の倍率だけ）。
+// パワーを戻すための一律の倍率だけ）。帯は plan_transport_bands で決め、各帯を transport_band で運ぶ。
 TransportStats transport_envelopes(Eigen::MatrixXd& mix, const Eigen::MatrixXd& ref, const Eigen::MatrixXd& tgt,
                                    const AnchorMatrices& am, double end_ref, double end_tgt, double frame_s,
                                    const MorphRates& rate, int fs, double gamma, double lo_hz, double hi_hz);
+
+// ── 最適輸送（全帯域）（EnvelopeMix::TransportFull、2026-12-22）──
+// tools/ot_lab の ot_detilt_smooth（gamma=0.3, order=2, sigma=1, taper=1, eps=0）を移したもの。Python の
+// 実装（tools/ot_lab/otlab/variants.py）が参照の実装で、bin/ot_lab dump が書く ot_full.npy と突き合わせる。
+//   1. 揃えた base / target の dB 包絡から、大まかな形（トレンド）を引く。トレンドは、範囲をメル周波数で 0〜1 に
+//      写した u の上の余弦級数 ψ_0 = 1、ψ_k = √2 cos(πku) の 0〜order 次。係数は全 bin の台形則で求める。
+//   2. 残り（局所成分。包絡 ÷ トレンド）を gamma 乗した質量を、範囲全体を1つの帯として変位補間する。
+//      分位関数は全フレームで共通の u の格子（nu 点）で引き、時間方向にガウス窓（標準偏差 sigma フレーム、
+//      ±3σ）で平均する（1次元の Wasserstein の重心。山の位置を前後のフレームでそろえ、フレームごとのちらつきを
+//      抑える）。無音のフレームと、base / target の両方で有声かどうかが変わる所はまたがない。平滑化の効きは
+//      率 s で w(s) = 4s(1−s) に弱める（s = 0 / 1 で base / target に戻る）。
+//   3. 補間した分布から密度を作り直し、範囲の両端を局所成分の幾何補間に合わせて（dB で直線の補正）、トレンドの
+//      線形補間（dB）を掛け戻す。各フレームのパワーの和は平均のまま。
+// 周波数アンカーは使わない（tcmorph が揃えた後の包絡をそのまま運ぶ）。
+struct FullTransportOptions {
+    double gamma = 0.3;    // 質量 = 局所成分^gamma
+    int    order = 2;      // トレンドの次数
+    // 範囲 [Hz]。下限はアプリの Harvest の F0 の探索範囲の下限（AnalysisOptions::f0_floor、40 Hz）に合わせる
+    // （ユーザーの指示）。上限はナイキスト周波数で切り詰める。
+    double lo_hz = AnalysisOptions {}.f0_floor;
+    double hi_hz = 1e9;
+    double sigma = 1.0;      // 時間方向の平滑化の標準偏差 [フレーム]（0 なら平滑化しない）
+    bool   taper = true;     // 平滑化の効きを w(s) = 4s(1−s) で弱める
+    int    nu    = 32768;    // 分位関数を引く u の格子の点の数
+    int    threads = 0;      // フレームを分けて計算するスレッドの数（0 なら morph_worker_threads()。結果は変わらない）
+};
+
+// モーフィングの計算に使うスレッドの数。論理 CPU の数の半分（GUI の描画と音声の再生に CPU を残すため）を、
+// 1〜4 に収める（4 を超えてもほとんど速くならなかった）。
+int morph_worker_threads();
+
+struct FullTransportStats {
+    int frames = 0;    // 補間したフレーム数
+};
+
+// 包絡のトレンド [dB]（(n_bins, n_frames)）。sp は (n_bins, n_frames) の線形パワー、bin b の周波数は
+// b * fs / (2 * n_bins)（tcmorph の中間の軸）。lo_hz〜hi_hz の外は範囲の端の値で延ばす（単体テスト用に公開）。
+Eigen::MatrixXd spectral_trend_db(const Eigen::MatrixXd& sp, int fs, int order, double lo_hz, double hi_hz);
+
+// モーフ後の各フレーム（時刻 j * frame_s）が、base / target のどの時刻に当たるか [s]（n_frames 行 2 列。
+// 0 列目が base、1 列目が target）。tcmorph と同じく、時間アンカーの区間の長さを tx で幾何補間して積み上げ、
+// 区間の中は線形。時間アンカーの順序が逆なら空を返す。
+Eigen::MatrixXd morph_source_times(const AnchorMatrices& am, double end_ref, double end_tgt, double frame_s, double tx,
+                                   int n_frames);
+
+// 包絡を全帯域の OT で混ぜる（EnvelopeMix::TransportFull の中身）。mix は tcmorph が混ぜた包絡（平均）で、
+// これを書き換える。ref / tgt は同じ格子に揃えた base / target の包絡（sl = 0 / 1 で合成したもの）。
+// voiced はフレームごとに base / target の両方で有声か（n_frames 個。空なら全フレーム有声とみなす）。
+// 無音のフレーム（パワーの和が最大のフレームより 40 dB 以上小さい）は平均のまま。
+FullTransportStats transport_envelopes_full(Eigen::MatrixXd& mix, const Eigen::MatrixXd& ref, const Eigen::MatrixXd& tgt,
+                                            const std::vector<bool>& voiced, double sl, int fs,
+                                            const FullTransportOptions& opt = {});

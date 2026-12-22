@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <future>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -24,6 +25,16 @@ using Eigen::MatrixXd;
 using Eigen::VectorXd;
 
 namespace {
+
+// 解析した音声の時刻 t [s] での有声（vuv）。いちばん近いフレームの値（vuv が無ければ有声とみなす）。
+// tools/ot_lab の ot_lab dump が vuv.npy を作るときと同じ引き方。
+bool voiced_at(const MorphChannel& ch, double t) {
+    const VectorXd& v = ch.world.source_parameter.vuv;
+    if (v.size() == 0 || !(ch.frame_period > 0.0)) return true;
+    const Eigen::Index i = std::clamp<Eigen::Index>(static_cast<Eigen::Index>(std::lround(t / (ch.frame_period / 1000.0))), 0,
+                                                    v.size() - 1);
+    return v[i] != 0.0;
+}
 
 // 凹凸を測って戻す周波数範囲 [Hz]（フォルマントの帯域）。全帯域で1つの倍率にすると、フォルマントの
 // 無い高域の平らになり方に引っぱられて、フォルマントの帯域を戻しすぎた（hai の組で目標の 1.16 倍）。
@@ -203,6 +214,15 @@ AnchorMatrices build_anchor_matrices(const std::vector<Anchor>& anchors, double 
     return m;
 }
 
+const char* envelope_mix_name(EnvelopeMix e) {
+    switch (e) {
+        case EnvelopeMix::AverageRestore: return "average_restore";
+        case EnvelopeMix::Transport: return "transport";
+        case EnvelopeMix::TransportFull: return "transport_full";
+        default: return "average";
+    }
+}
+
 MorphOutput morphing_channels(const MorphChannel& B, const MorphChannel& T,
                               const std::vector<Anchor>& anchors, const MorphRates& rates,
                               const MorphPostOptions& post) {
@@ -244,24 +264,47 @@ MorphOutput morphing_channels(const MorphChannel& B, const MorphChannel& T,
         // 既定のまま使う（MATLAB 版の挙動を再現する側。声道長比は本アプリでは 1 固定）。
         const tcmorph::aligner::Options opt;
 
-        tcmorph::aligner::Output o = tcmorph::aligner::WordTV2WMorphing(
-          B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, rate, opt);
+        const auto run_tcmorph = [&](const tcmorph::aligner::MorphRate& r) {
+            return tcmorph::aligner::WordTV2WMorphing(B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, r, opt);
+        };
 
         // 包絡の混ぜ方を変える。sl = 0 / 1 で合成し直すと、混ぜる前の（同じ時間・周波数の格子に揃えた）
         // base / target の包絡がそのまま出る（ワープは tx / fx だけで決まり、sl は混ぜる重みにしか
         // 使われないため）。凹凸を戻すときはそれを目標に、OT で補間するときはそれを運ぶ元と先に使う。
-        if (post.envelope != EnvelopeMix::Average && rate.sl > 0.0 && rate.sl < 1.0) {
-            tcmorph::aligner::MorphRate r0 = rate, r1 = rate;
-            r0.sl = 0.0;
-            r1.sl = 1.0;
-            const tcmorph::aligner::Output o0 =
-              tcmorph::aligner::WordTV2WMorphing(B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, r0, opt);
-            const tcmorph::aligner::Output o1 =
-              tcmorph::aligner::WordTV2WMorphing(B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, r1, opt);
+        // sl = 0 / 1 の合成は、スレッドの数（morph_worker_threads）の範囲で本来の合成と同時に走らせる
+        // （tcmorph は入力を読むだけで、共有の状態を持たない）。
+        const bool need_sides = post.envelope != EnvelopeMix::Average && rate.sl > 0.0 && rate.sl < 1.0;
+        tcmorph::aligner::MorphRate r0 = rate, r1 = rate;
+        r0.sl = 0.0;
+        r1.sl = 1.0;
+        const int nth = need_sides ? morph_worker_threads() : 1;
+        std::future<tcmorph::aligner::Output> f0, f1;
+        if (nth >= 2) f0 = std::async(std::launch::async, run_tcmorph, r0);
+        if (nth >= 3) f1 = std::async(std::launch::async, run_tcmorph, r1);
+        tcmorph::aligner::Output o = run_tcmorph(rate);
+
+        if (need_sides) {
+            const tcmorph::aligner::Output o0 = f0.valid() ? f0.get() : run_tcmorph(r0);
+            const tcmorph::aligner::Output o1 = f1.valid() ? f1.get() : run_tcmorph(r1);
             if (o0.spectrogram.cols() != o.spectrogram.cols() || o1.spectrogram.cols() != o.spectrogram.cols()) {
                 R.warnings.push_back("包絡の混ぜ方を変えられませんでした（base/target の格子のフレーム数が一致しません）");
             } else if (post.envelope == EnvelopeMix::AverageRestore) {
                 R.contrast_gain = restore_envelope_contrast(o.spectrogram, o0.spectrogram, o1.spectrogram, rate.sl, fs);
+            } else if (post.envelope == EnvelopeMix::TransportFull) {
+                // 時間方向の平滑化は、base / target の両方で有声かどうかが変わる所をまたがない。モーフ後の各フレームが
+                // base / target のどの時刻に当たるかを tcmorph と同じ計算で求め、元の解析の vuv を引く（tcmorph は
+                // モーフ後の vuv を全フレーム有声にするので、そちらは使えない）。
+                const double   frame_s = tb.size() >= 2 ? tb[1] - tb[0] : kFramePeriodMs / 1000.0;
+                const auto     nf      = static_cast<int>(o.spectrogram.cols());
+                const MatrixXd src_t   = morph_source_times(am, tb[tb.size() - 1], tt[tt.size() - 1], frame_s, rate.tx, nf);
+                std::vector<bool> voiced;
+                if (src_t.rows() == nf) {
+                    voiced.resize(static_cast<std::size_t>(nf));
+                    for (int j = 0; j < nf; ++j) voiced[static_cast<std::size_t>(j)] = voiced_at(B, src_t(j, 0)) && voiced_at(T, src_t(j, 1));
+                }
+                const FullTransportStats ts = transport_envelopes_full(o.spectrogram, o0.spectrogram, o1.spectrogram, voiced,
+                                                                       rate.sl, fs, FullTransportOptions {});
+                R.transport_frames = ts.frames;
             } else {
                 // フレーム周期は tcmorph と同じく base の最初の2フレームの間隔。
                 const double         frame_s = tb.size() >= 2 ? tb[1] - tb[0] : kFramePeriodMs / 1000.0;

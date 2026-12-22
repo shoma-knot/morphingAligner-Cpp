@@ -102,15 +102,18 @@ void poll_morph_job(App& app) {
         if (!m.out.ok()) {
             applog::add(m.out.error);
         } else {
-            char buf[160];
+            char buf[256];
             std::snprintf(buf, sizeof buf, "モーフィング生成: %zu samples (%.2f ms)", m.out.wave.size(), ms);
             std::string line = buf;
             if (m.out.contrast_gain > 0.0) {
                 std::snprintf(buf, sizeof buf, "（包絡の凹凸を平均 %.2f 倍に戻しました）", m.out.contrast_gain);
                 line += buf;
             }
-            if (m.out.transport_frames > 0) {
-                std::snprintf(buf, sizeof buf, "（包絡を %.0f〜%.0f Hz で OT で補間: %d フレーム、区間の数 平均 %.1f）",
+            if (m.out.transport_frames > 0 && m.post.envelope == EnvelopeMix::TransportFull) {
+                std::snprintf(buf, sizeof buf, "（包絡を最適輸送（全帯域）で補間: %d フレーム）", m.out.transport_frames);
+                line += buf;
+            } else if (m.out.transport_frames > 0) {
+                std::snprintf(buf, sizeof buf, "（包絡を %.0f〜%.0f Hz で最適輸送（高域のみ）で補間: %d フレーム、区間の数 平均 %.1f）",
                               m.post.transport_lo_hz, m.post.transport_hi_hz, m.out.transport_frames, m.out.transport_bands);
                 line += buf;
             }
