@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file app.hpp
-/// @brief アプリの状態（トラック・アンカー・音声解析・モーフィング・表示・ジョブ）と読み込みの反映。
+/// @brief アプリの状態（トラック・アンカー・音声解析・モーフィング・連続書き出し・表示・ジョブ）と読み込みの反映。
 
 #include <memory>
 #include <string>
@@ -105,22 +105,6 @@ struct MorphState {
     // 直前の生成にかかった時間 [ms]（連続書き出しの所要時間の見積もりに使う。未生成なら 0）。
     double last_ms = 0;
 
-    // 連続書き出し（選んだ軸の率を連動させて 0 → 1 に等分し、WAV を並べて出す）。ジョブは App::jobs.ui で
-    // 走らせるので、実行中はタブの切り替えとファイル操作が自動的に止まる。JobQueue は
-    // 進捗も中止も持たないので、その2つだけを BatchExportProgress でワーカーと共有する。
-    BatchExportSettings                  batch;
-    bool                                 batch_open = false;    // 設定ダイアログを開いているか
-    // 設定の既定値（出力先・接頭辞・固定する率）を入れたか。固定する率は初めて開いたときに
-    // スライダーの率から取り、以後はダイアログで変えた値を保つ（開き直すたびに戻さない）。
-    bool                                 batch_initialized = false;
-    std::shared_ptr<BatchExportProgress> batch_progress;        // 実行中なら非 null
-    int                                  batch_total = 0;       // 実行中の総本数（進捗表示用）
-    // 上書きになる既存ファイルの数（-1 = 未計算）。数えるのにディスクを見るので、毎フレーム
-    // ではなく設定が変わったときだけ数え直す。
-    int batch_existing = -1;
-
-    bool batch_running() const { return batch_progress != nullptr; }
-
     // sp/ap ヒートマップ用テクスチャ（0=base, 1=morphed, 2=target）。
     GlTexture tex_sp[3];
     GlTexture tex_ap[3];
@@ -128,6 +112,24 @@ struct MorphState {
 
     // base/target の解析チャンネル（未解析・失敗なら nullptr）。
     const MorphChannel* channel(Side s) const { return ch[side_index(s)].get(); }
+};
+
+// 連続書き出し（選んだ軸の率を連動させて 0 → 1 に等分し、WAV を並べて出す）の設定と状態。
+// ジョブは App::jobs.ui で走らせるので、実行中はタブの切り替えとファイル操作が自動的に止まる。JobQueue は
+// 進捗も中止も持たないので、その2つだけを BatchExportProgress でワーカーと共有する。
+struct BatchState {
+    BatchExportSettings settings;
+    bool                open = false;    // 設定ダイアログを開いているか
+    // 固定する率の既定値を入れたか。初めて開いたときにスライダーの率から取り、以後はダイアログで
+    // 変えた値を保つ（開き直すたびに戻さない）。
+    bool                                 initialized = false;
+    std::shared_ptr<BatchExportProgress> progress;     // 実行中なら非 null
+    int                                  total = 0;    // 実行中の総本数（進捗表示用）
+    // 上書きになる既存ファイルの数（-1 = 未計算）。数えるのにディスクを見るので、毎フレーム
+    // ではなく設定が変わったときだけ数え直す。
+    int existing = -1;
+
+    bool running() const { return progress != nullptr; }
 };
 
 // 画面の表示状態（フレームをまたいで持つもの）。
@@ -173,6 +175,7 @@ struct App {
 
     SpeechState speech;
     MorphState  morph;
+    BatchState  batch;
     ViewState   view;
     // ジョブは最後に置く（破棄は逆順なので、実行中のジョブの終了を待ってから他の状態を破棄する）。
     Jobs jobs;

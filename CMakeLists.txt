@@ -88,6 +88,7 @@ add_executable(morphingAlignerCpp
     src/app.cpp
     src/app_icon.cpp
     src/app_window.cpp
+    src/batch_controller.cpp
     src/file_jobs.cpp
     src/fonts.cpp
     src/gl_texture.cpp
@@ -100,6 +101,7 @@ add_executable(morphingAlignerCpp
     src/speech_view.cpp
     src/ui.cpp
     src/ui_align.cpp
+    src/ui_batch.cpp
     src/ui_common.cpp
     src/ui_license.cpp
     src/ui_morph.cpp)

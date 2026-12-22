@@ -59,6 +59,7 @@
 - `src/app_window.hpp` / `.cpp` — ウィンドウと OpenGL / ImGui / ImPlot のコンテキストの所有者 `AppWindow`、変換中の文字の描画
 - `src/fonts.hpp` / `.cpp` — フォントの読み込み
 - `src/morph_job.hpp` / `.cpp` — モーフィングを別スレッドで1つずつ走らせ、続けて来た要求を1回にまとめる `MorphJob`（コア側）
+- `src/batch_controller.hpp` / `.cpp`、`src/ui_batch.hpp` / `.cpp` — 連続書き出しの処理（既定値、開始）と設定ダイアログ
 - `src/gl_texture.hpp` / `src/gl_texture.cpp` — GL テクスチャの所有者 `GlTexture`（RAII、ムーブのみ）
 - `src/app.hpp` / `src/app.cpp` — 状態モデル（`Track`、`App` = `SpeechState` / `MorphState` / `ViewState` /
   `Jobs`）、`apply_track`、テクスチャ生成（ERB 等間隔）、共有 `kColormap`
@@ -1868,6 +1869,8 @@ Linux（Wayland + fcitx5）で書き起こしに日本語を入力できなか�
   - 計算の関数を差し替えられるので、要求が続いたときのまとめ方、再生の対象、音声を差し替えたときの扱いを単体テストで確かめられる。
   - ついでに直したこと: 生成のログに出す混ぜ方を、受け取った時点の画面の設定ではなく、その結果を作ったときの設定にした。
     音声を読み込む前に「離したら再生」でスライダーを離しても、再生の予約が残らないようにした。
+- **連続書き出しを分けた**。状態は `MorphState` から `BatchState`（`App::batch`）へ、処理は `batch_controller.*` へ、ダイアログは
+  `ui_batch.*` へ移した。`ui_morph.cpp` は 551 行から 305 行になった。軸の表示名は1か所（`ui_common.hpp` の `kMorphAxisLabels`）にまとめた。
 
 ## MATLAB版との差分
 

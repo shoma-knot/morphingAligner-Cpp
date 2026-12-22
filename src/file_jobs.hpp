@@ -24,7 +24,7 @@ void launch_load_session_job(App& app);
 // モーフィング結果の波形を WAV に保存する。
 void launch_save_wav_job(App& app);
 
-// 連続書き出しの出力先フォルダを選ぶ（結果は MorphState::batch.dir に入れる）。
+// 連続書き出しの出力先フォルダを選ぶ（結果は BatchState::settings.dir に入れる）。
 void launch_select_batch_dir_job(App& app);
 
 // コマンドライン引数の内容を反映する（起動直後に1回呼ぶ）。音声・セッションの読み込みは
