@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <future>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -263,20 +264,28 @@ MorphOutput morphing_channels(const MorphChannel& B, const MorphChannel& T,
         // 既定のまま使う（MATLAB 版の挙動を再現する側。声道長比は本アプリでは 1 固定）。
         const tcmorph::aligner::Options opt;
 
-        tcmorph::aligner::Output o = tcmorph::aligner::WordTV2WMorphing(
-          B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, rate, opt);
+        const auto run_tcmorph = [&](const tcmorph::aligner::MorphRate& r) {
+            return tcmorph::aligner::WordTV2WMorphing(B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, r, opt);
+        };
 
         // 包絡の混ぜ方を変える。sl = 0 / 1 で合成し直すと、混ぜる前の（同じ時間・周波数の格子に揃えた）
         // base / target の包絡がそのまま出る（ワープは tx / fx だけで決まり、sl は混ぜる重みにしか
         // 使われないため）。凹凸を戻すときはそれを目標に、OT で補間するときはそれを運ぶ元と先に使う。
-        if (post.envelope != EnvelopeMix::Average && rate.sl > 0.0 && rate.sl < 1.0) {
-            tcmorph::aligner::MorphRate r0 = rate, r1 = rate;
-            r0.sl = 0.0;
-            r1.sl = 1.0;
-            const tcmorph::aligner::Output o0 =
-              tcmorph::aligner::WordTV2WMorphing(B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, r0, opt);
-            const tcmorph::aligner::Output o1 =
-              tcmorph::aligner::WordTV2WMorphing(B.world, T.world, am.t_ref, am.tf_ref, am.t_tgt, am.tf_tgt, r1, opt);
+        // sl = 0 / 1 の合成は、スレッドの数（morph_worker_threads）の範囲で本来の合成と同時に走らせる
+        // （tcmorph は入力を読むだけで、共有の状態を持たない）。
+        const bool need_sides = post.envelope != EnvelopeMix::Average && rate.sl > 0.0 && rate.sl < 1.0;
+        tcmorph::aligner::MorphRate r0 = rate, r1 = rate;
+        r0.sl = 0.0;
+        r1.sl = 1.0;
+        const int nth = need_sides ? morph_worker_threads() : 1;
+        std::future<tcmorph::aligner::Output> f0, f1;
+        if (nth >= 2) f0 = std::async(std::launch::async, run_tcmorph, r0);
+        if (nth >= 3) f1 = std::async(std::launch::async, run_tcmorph, r1);
+        tcmorph::aligner::Output o = run_tcmorph(rate);
+
+        if (need_sides) {
+            const tcmorph::aligner::Output o0 = f0.valid() ? f0.get() : run_tcmorph(r0);
+            const tcmorph::aligner::Output o1 = f1.valid() ? f1.get() : run_tcmorph(r1);
             if (o0.spectrogram.cols() != o.spectrogram.cols() || o1.spectrogram.cols() != o.spectrogram.cols()) {
                 R.warnings.push_back("包絡の混ぜ方を変えられませんでした（base/target の格子のフレーム数が一致しません）");
             } else if (post.envelope == EnvelopeMix::AverageRestore) {

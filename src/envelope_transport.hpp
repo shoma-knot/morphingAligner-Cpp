@@ -109,7 +109,12 @@ struct FullTransportOptions {
     double sigma = 1.0;      // 時間方向の平滑化の標準偏差 [フレーム]（0 なら平滑化しない）
     bool   taper = true;     // 平滑化の効きを w(s) = 4s(1−s) で弱める
     int    nu    = 32768;    // 分位関数を引く u の格子の点の数
+    int    threads = 0;      // フレームを分けて計算するスレッドの数（0 なら morph_worker_threads()。結果は変わらない）
 };
+
+// モーフィングの計算に使うスレッドの数。論理 CPU の数の半分（GUI の描画と音声の再生に CPU を残すため）を、
+// 1〜4 に収める（4 を超えてもほとんど速くならなかった）。
+int morph_worker_threads();
 
 struct FullTransportStats {
     int frames = 0;    // 補間したフレーム数

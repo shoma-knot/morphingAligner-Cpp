@@ -1388,6 +1388,26 @@ void test_envelope_transport() {
                  && transport_envelopes_full(o1, R, T, {}, 1.0, 16000).frames == 0 && o1 == M,
                "transport_full: 率 0 / 1 では何もしない");
 
+        // スレッドの分け方で結果は変わらない（フレームごとに形を変えて、時間方向の平滑化が効くようにする）。
+        Eigen::MatrixXd R2 = R, T2 = T;
+        for (int j = 0; j < nf; ++j)
+            for (int k = 0; k < nbin; ++k) {
+                R2(k, j) *= 1.0 + 0.5 * std::sin(0.05 * k + j);
+                T2(k, j) *= 1.0 + 0.5 * std::cos(0.03 * k - j);
+            }
+        const Eigen::MatrixXd M2 = (R2.array() * T2.array()).sqrt().matrix();
+        bool                  same = true;
+        Eigen::MatrixXd       base_out;
+        for (int th : { 1, 2, 3, 4 }) {
+            FullTransportOptions fo;
+            fo.threads           = th;
+            Eigen::MatrixXd o    = M2;
+            same &= transport_envelopes_full(o, R2, T2, {}, 0.3, 16000, fo).frames == nf - 1;
+            if (th == 1) base_out = o;
+            else same &= o == base_out;
+        }
+        expect(same && morph_worker_threads() >= 1 && morph_worker_threads() <= 4,
+               "transport_full: スレッドの数を変えても結果は同じ");
     }
     // モーフィング全体で: 凹凸が平均より強く、フレームのパワーは平均と同じ。スペクトルの率が 0 なら元の音のまま。
     {
