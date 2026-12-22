@@ -1,7 +1,7 @@
 // コアのライブラリ（GUI に依存しない部分）の単体テスト。
 //
-// 対象: 周波数尺度の変換、アンカーの Side による参照、音声の解析（合成音の WAV を一時ディレクトリに作る）、コマンドライン引数、フォルマントの移動平均、モーフィング用のアンカー整形、
-// アンカー自動生成、OT による周波数アンカー、包絡の凹凸を戻す処理と OT での補間、連続書き出し、セッション JSON の読み書き。Python は使わないので、
+// 対象: 周波数尺度の変換、スペクトログラムの画素の計算、アンカーの Side による参照、音声の解析（合成音の WAV を一時ディレクトリに作る）、コマンドライン引数、フォルマントの移動平均、モーフィング用のアンカー整形、
+// アンカー自動生成、OT による周波数アンカー、包絡の凹凸を戻す処理と OT での補間、非同期のモーフィングの要求のまとめ方、連続書き出し、セッション JSON の読み書き。Python は使わないので、
 // どこで実行してもよい（CI の build.yml がビルド直後に各 OS で実行する）。
 //
 // ビルド: cmake -DMORPHALIGNER_BUILD_TESTS=ON ... → bin/core_test
@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -17,7 +18,9 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,7 +33,9 @@
 #include "batch_export.hpp"
 #include "formant_smoothing.hpp"
 #include "freqscale.hpp"
+#include "heatmap.hpp"
 #include "launch_options.hpp"
+#include "morph_job.hpp"
 #include "morphing.hpp"
 #include "session_io.hpp"
 #include "envelope_transport.hpp"
@@ -70,6 +75,50 @@ void test_freqscale() {
 }
 
 // ── アンカーの Side による参照 ──────────────────────────────
+// ── スペクトログラムの画素 ──────────────────────────────────
+void test_heatmap() {
+    // 色の番号がそのまま赤に入る表（どの値に写されたかを読めるようにする）。
+    ColorLut lut;
+    for (std::size_t i = 0; i < lut.size(); ++i) lut[i] = { static_cast<unsigned char>(i), 0, 0, 255 };
+    const auto red = [](const HeatmapImage& img, int row, int col) {
+        return static_cast<int>(img.rgba[(static_cast<std::size_t>(row) * img.width + col) * 4]);
+    };
+    constexpr int kBins = 129, kFs = 16000;
+
+    // 値 = 周波数 / ナイキスト。行0がナイキスト周波数、最下行が 0 Hz になる。
+    Eigen::MatrixXd ramp(kBins, 2);
+    for (int b = 0; b < kBins; ++b) ramp.row(b).setConstant(static_cast<double>(b) / (kBins - 1));
+    const HeatmapImage img = make_heatmap(ramp, kFs, /*as_db=*/false, { 0.0, 1.0 }, lut);
+    expect(img.width == 2 && img.height == kBins && img.rgba.size() == static_cast<std::size_t>(kBins) * 2 * 4,
+           "heatmap: 横がフレーム、縦がビンの数の画像になる");
+    expect(red(img, 0, 0) >= 254 && red(img, kBins - 1, 0) == 0, "heatmap: 上端がナイキスト周波数、下端が 0 Hz");
+    bool erb_ok = true;
+    for (int r = 0; r < kBins; ++r) {
+        const double hz = freqscale::erb_to_hz(freqscale::hz_to_erb(kFs / 2.0) * (1.0 - static_cast<double>(r) / (kBins - 1)));
+        erb_ok &= std::abs(red(img, r, 1) - hz / (kFs / 2.0) * 255.0) <= 1.01;
+    }
+    expect(erb_ok, "heatmap: 縦は ERB レートの等間隔で、ビンの間は線形に補間する");
+
+    // 左の列だけ大きい値。範囲の外は端の色になる。
+    Eigen::MatrixXd two(kBins, 2);
+    two.col(0).setConstant(5.0);
+    two.col(1).setConstant(-5.0);
+    const HeatmapImage clipped = make_heatmap(two, kFs, false, { 0.0, 1.0 }, lut);
+    expect(red(clipped, 10, 0) == 255 && red(clipped, 10, 1) == 0, "heatmap: 範囲の外は端の色にする");
+
+    // dB: -40 dB は [-60, -20] の真ん中。0 以下のパワーも -120 dB として扱う。
+    Eigen::MatrixXd power = Eigen::MatrixXd::Constant(kBins, 2, 1e-4);
+    power(0, 1)           = 0.0;
+    expect(red(make_heatmap(power, kFs, true, { -60.0, -20.0 }, lut), 5, 0) == 127, "heatmap: as_db なら dB で色を付ける");
+    const ValueRange range = power_db_range(power);
+    expect(near(range.min, -120.0) && near(range.max, -40.0), "heatmap: パワーの範囲を dB で返す");
+
+    expect(make_heatmap(Eigen::MatrixXd(1, 3), kFs, false, { 0.0, 1.0 }, lut).empty()
+             && make_heatmap(Eigen::MatrixXd(kBins, 0), kFs, false, { 0.0, 1.0 }, lut).empty(),
+           "heatmap: ビンかフレームが足りなければ空の画像");
+    expect(!make_heatmap(power, kFs, true, { -40.0, -40.0 }, lut).empty(), "heatmap: 範囲の幅が 0 でも作れる");
+}
+
 void test_anchor_side() {
     Anchor a { 0.1, 0.2, { { 500, 600 } } };
     a.time(Side::Target) += 0.1;
@@ -1277,6 +1326,128 @@ void test_envelope_transport() {
 }
 
 // ── 連続書き出し ────────────────────────────────────────────
+// 非同期のモーフィング（MorphJob）。計算を、テストから進め方を決められる偽物に差し替える。
+// 計算は step() を呼ぶたびに1回分だけ終わり、結果の fs に「何番目に始めた計算か」、rates に入力の率を入れて返す。
+class FakeMorph {
+public:
+    MorphOutput run(const MorphJob::Input& in) {
+        std::unique_lock<std::mutex> lock { m_ };
+        const int                    n = ++started_;
+        cv_.notify_all();
+        cv_.wait(lock, [&] { return allowed_ >= n; });
+        if (in.rates.tx > 1.0) throw std::runtime_error("わざと失敗");
+        MorphOutput out;
+        out.fs    = n;
+        out.rates = in.rates;
+        return out;
+    }
+    // 実行中の計算を終わらせて、結果を受け取る。
+    MorphJob::Done step(MorphJob& job) {
+        {
+            std::lock_guard<std::mutex> lock { m_ };
+            ++allowed_;
+        }
+        cv_.notify_all();
+        for (;;) {
+            if (auto done = job.poll()) return *done;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    int started() {
+        std::lock_guard<std::mutex> lock { m_ };
+        return started_;
+    }
+    // n 番目の計算がワーカーで始まるまで待つ。
+    void wait_started(int n) {
+        std::unique_lock<std::mutex> lock { m_ };
+        cv_.wait(lock, [&] { return started_ >= n; });
+    }
+
+private:
+    std::mutex              m_;
+    std::condition_variable cv_;
+    int                     started_ = 0, allowed_ = 0;
+};
+
+void test_morph_job() {
+    const auto input = [](double rate) {
+        MorphJob::Input in;
+        in.rates = MorphRates::uniform(rate);
+        return in;
+    };
+    {
+        FakeMorph fake;
+        MorphJob  job { [&](const MorphJob::Input& in) { return fake.run(in); } };
+        expect(!job.running() && !job.poll(), "morph_job: 頼んでいなければ何も返さない");
+        job.request(input(0.25), false);
+        fake.wait_started(1);
+        expect(job.running() && !job.poll(), "morph_job: 計算が終わるまでは何も返さない");
+        const auto d = fake.step(job);
+        expect(d.output.ok() && near(d.output.rates.tx, 0.25) && !d.stale && !d.play && !d.rerun && d.ms > 0.0,
+               "morph_job: 渡した条件で計算した結果を返す");
+        expect(!job.running() && !job.poll(), "morph_job: 結果を返すのは1回だけ");
+    }
+    {
+        // スライダーを動かし続け、最後に離して再生を頼んだとき。
+        FakeMorph fake;
+        MorphJob  job { [&](const MorphJob::Input& in) { return fake.run(in); } };
+        job.request(input(0.1), false);
+        fake.wait_started(1);
+        job.request(input(0.2), false);
+        job.request(input(0.3), true);
+        job.request(input(0.4), false);
+        const auto first = fake.step(job);
+        expect(near(first.output.rates.tx, 0.1) && first.rerun && !first.play,
+               "morph_job: 実行中の再生の要求は、古い条件の結果には付かない");
+        expect(fake.started() == 1, "morph_job: 実行中の要求では計算を始めない");
+        job.request(input(0.4), false);
+        const auto second = fake.step(job);
+        expect(near(second.output.rates.tx, 0.4) && second.play && !second.rerun && fake.started() == 2,
+               "morph_job: 何度頼んでも、やり直しは1回で、その結果を再生する");
+        job.request(input(0.5), false);
+        expect(!fake.step(job).play, "morph_job: 再生の要求は次の計算に持ち越さない");
+    }
+    {
+        // 再生つきの計算の途中で、別の条件の要求が来たとき。
+        FakeMorph fake;
+        MorphJob  job { [&](const MorphJob::Input& in) { return fake.run(in); } };
+        job.request(input(0.1), true);
+        fake.wait_started(1);
+        job.request(input(0.2), false);
+        const auto first = fake.step(job);
+        expect(first.play && first.rerun, "morph_job: 始めるときに頼んだ再生は、その計算の結果に付く");
+        job.request(input(0.2), false);
+        expect(!fake.step(job).play, "morph_job: やり直した結果は、頼まれていなければ再生しない");
+    }
+    {
+        // 計算中に音声を差し替えたとき。
+        FakeMorph fake;
+        MorphJob  job { [&](const MorphJob::Input& in) { return fake.run(in); } };
+        job.request(input(0.1), true);
+        fake.wait_started(1);
+        job.request(input(0.2), true);
+        job.invalidate();
+        const auto old = fake.step(job);
+        expect(old.stale && !old.play && old.rerun, "morph_job: 音声を差し替えたら、実行中の計算の結果は捨てる");
+        job.request(input(0.2), false);
+        const auto next = fake.step(job);
+        expect(!next.stale && !next.play, "morph_job: 差し替える前に頼んだ再生は取り消す");
+        job.invalidate();
+        job.request(input(0.3), false);
+        expect(!fake.step(job).stale, "morph_job: 差し替えたあとに始めた計算の結果は使う");
+    }
+    {
+        FakeMorph fake;
+        MorphJob  job { [&](const MorphJob::Input& in) { return fake.run(in); } };
+        job.request(input(2.0), true);
+        const auto bad = fake.step(job);
+        expect(!bad.output.ok() && bad.output.error.find("わざと失敗") != std::string::npos && !job.running(),
+               "morph_job: 計算が例外を投げたら、理由を error に入れて返す");
+        job.request(input(0.5), false);
+        expect(fake.step(job).output.ok(), "morph_job: 失敗のあとも次の計算ができる");
+    }
+}
+
 void test_batch_export() {
     // 率は 0 と 1 をちょうど含み、等間隔に並ぶ。
     const std::vector<double> r11 = batch_rates(11);
@@ -1585,6 +1756,7 @@ void test_session_json() {
 
 int main() {
     test_freqscale();
+    test_heatmap();
     test_anchor_side();
     test_smooth_formants();
     test_build_anchor_matrices();
@@ -1594,6 +1766,7 @@ int main() {
     test_restore_contrast();
     test_envelope_transport();
     test_tcmorph_engine();
+    test_morph_job();
     test_batch_export();
     test_auto_anchor_pipeline();
     test_cli_commands();

@@ -14,6 +14,7 @@
 #include <miniaudio_cpp/audio.hpp>
 
 #include "freqscale.hpp"
+#include "heatmap.hpp"    // power_db_range
 #include "world/cheaptrick.h"
 #include "world/d4c.h"
 #include "world/harvest.h"
@@ -184,10 +185,9 @@ Spectrogram summarize_spectrogram(const MorphChannel& c) {
     s.num_bins   = c.nbin;
     s.fs         = c.fs;
     s.duration   = c.duration;
-    // sp はパワースペクトルなので 10*log10 で dB。log は単調なので、最小/最大の係数から範囲が決まる。
-    constexpr double kFloor = 1e-12;    // log10(0) を避ける
-    s.db_min                = 10.0 * std::log10(std::max(c.sp().minCoeff(), kFloor));
-    s.db_max                = 10.0 * std::log10(std::max(c.sp().maxCoeff(), kFloor));
+    const ValueRange db = power_db_range(c.sp());    // カラースケールの範囲
+    s.db_min            = db.min;
+    s.db_max            = db.max;
     return s;
 }
 

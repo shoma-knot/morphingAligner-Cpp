@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(morphingAlignerCpp VERSION 26.11.19)
+project(morphingAlignerCpp VERSION 26.12.22)
 # 同じ日付の版を出し直すときの接尾辞（英小文字1字。例: "a" → 26.09.25a。無ければ空）。
 # project() の VERSION は数字しか書けないので別に持つ。タイトルバーの版は「VERSION + 接尾辞」
 # になり、リリースのタグ（v<VERSION><接尾辞>）との一致も build.yml がこの2つを合わせて検査する。
@@ -64,7 +64,9 @@ add_library(morphaligner_core STATIC
     src/cli_export.cpp
     src/envelope_transport.cpp
     src/formant_smoothing.cpp
+    src/heatmap.cpp
     src/launch_options.cpp
+    src/morph_job.cpp
     src/morphing.cpp
     src/resource_path.cpp
     src/session_io.cpp
@@ -87,6 +89,7 @@ add_executable(morphingAlignerCpp
     src/app.cpp
     src/app_icon.cpp
     src/app_window.cpp
+    src/batch_controller.cpp
     src/file_jobs.cpp
     src/fonts.cpp
     src/gl_texture.cpp
@@ -99,6 +102,7 @@ add_executable(morphingAlignerCpp
     src/speech_view.cpp
     src/ui.cpp
     src/ui_align.cpp
+    src/ui_batch.cpp
     src/ui_common.cpp
     src/ui_license.cpp
     src/ui_morph.cpp)
